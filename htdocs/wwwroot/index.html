@@ -69,6 +69,7 @@
 
     <header>
       <h2>Commando’s</h2>
+      <button type="button" data-action="pick" aria-pressed="false" title="Nieuw pad maken door punten van bestaande segmenten aan te klikken">Pad uit punten</button>
       <button type="button" data-action="paste" title="Reeks commando’s plakken (of direct met Ctrl+V)">Plakken…</button>
     </header>
     <div id="commands"></div>
@@ -76,8 +77,27 @@
 
   <main>
     <svg id="stage" aria-label="Tekenvel"></svg>
+    <div id="pick-bar" class="bar" hidden>
+      <span id="pick-info" role="status"></span>
+      <button type="button" id="pick-undo" title="Laatste punt weghalen (Backspace)">Stap terug</button>
+      <button type="button" id="pick-done" title="Enter">Overnemen…</button>
+      <button type="button" id="pick-cancel" title="Esc">Annuleren</button>
+    </div>
     <div id="status"></div>
   </main>
+
+  <dialog id="target-dialog" class="narrow" aria-labelledby="target-title">
+    <form id="target-form" method="dialog">
+      <h2 id="target-title">Nieuw pad plaatsen in</h2>
+      <label>Map <select id="target"></select></label>
+      <label id="target-name-row">Naam <input id="target-name" type="text"></label>
+      <p>In een bestaande map komt het pad achter de commando’s die er al staan.</p>
+      <div class="bar">
+        <button type="submit">Plaatsen</button>
+        <button type="button" id="target-cancel">Annuleren</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="paste-dialog" aria-labelledby="paste-title">
     <h2 id="paste-title">Commando’s plakken</h2>

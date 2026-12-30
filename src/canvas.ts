@@ -1,4 +1,5 @@
 import { byId, setAttrs, svg } from './dom.js';
+import type { Chain } from './chain.js';
 import { imageUrl } from './images.js';
 import type { Background, Folder } from './model.js';
 import { arcAnchor, handles, moveHandle, resolve, round, segmentD, toD, type HandleName, type Pt } from './path.js';
@@ -124,6 +125,12 @@ export class Canvas {
     const p = (this.mouse = this.local(e));
     const { store } = this;
 
+    const near = store.chain && e.button === 0 ? this.nearestNode(p) : -1;
+    if (near >= 0) {
+      store.pick(near);
+      return;
+    }
+
     if (store.placing && e.button === 0) {
       store.placeAt(this.mousePoint!, this.decimals);
       store.finishPlacing();
@@ -141,6 +148,10 @@ export class Canvas {
     const target = e.target as SVGElement;
     const { handle, index, folder, corner } = target.dataset;
     const { background } = store.doc;
+    if (store.chain) {
+      this.startPan(e, p);
+      return;
+    }
     if (e.button === 0 && background && (corner || target === this.background)) {
       this.drag = { kind: 'background', corner: corner ?? '', from: this.toWorld(p), orig: { ...background }, moved: false };
     } else if (e.button === 0 && handle && index) {
@@ -151,10 +162,31 @@ export class Canvas {
       store.selectFolder(folder);
       return;
     } else {
-      this.drag = { kind: 'pan', x: p.x, y: p.y };
-      this.stage.classList.add('panning');
+      this.startPan(e, p);
+      return;
     }
     this.stage.setPointerCapture(e.pointerId);
+  }
+
+  private startPan(e: PointerEvent, p: Pt): void {
+    this.drag = { kind: 'pan', x: p.x, y: p.y };
+    this.stage.classList.add('panning');
+    this.stage.setPointerCapture(e.pointerId);
+  }
+
+  /** Dichtstbijzijnde kiesbare punt binnen 12 pixels, of -1. */
+  private nearestNode(p: Pt): number {
+    let best = -1;
+    let min = 12;
+    this.store.chain?.nodes.forEach((n, i) => {
+      const q = this.toScreen(n);
+      const distance = Math.hypot(q.x - p.x, q.y - p.y);
+      if (distance < min) {
+        min = distance;
+        best = i;
+      }
+    });
+    return best;
   }
 
   private move(e: PointerEvent): void {
@@ -288,6 +320,10 @@ export class Canvas {
     const { folder, sel, placing, splitting } = this.store;
     this.stage.classList.toggle('placing', placing || splitting !== null);
     this.overlay.replaceChildren();
+    if (this.store.chain) {
+      this.renderChain(this.store.chain);
+      return;
+    }
     const segs = resolve(folder.cmds);
     this.renderBackgroundHandles();
 
@@ -352,6 +388,32 @@ export class Canvas {
     }
   }
 
+  /** Toont alle kiesbare punten, het pad tot nu toe en de volgorde. */
+  private renderChain(chain: Chain): void {
+    const { width, height } = this.stage.getBoundingClientRect();
+    this.overlay.append(
+      svg('path', { d: toD(chain.toCmds()), class: 'segment chain', transform: this.art.getAttribute('transform')! }),
+    );
+    const order = new Map<number, number[]>();
+    chain.steps.forEach((s, i) => order.set(s.node, [...(order.get(s.node) ?? []), i + 1]));
+    chain.nodes.forEach((n, i) => {
+      const p = this.toScreen(n);
+      if (order.has(i) || p.x < -10 || p.y < -10 || p.x > width + 10 || p.y > height + 10) return;
+      this.overlay.append(svg('circle', { cx: p.x, cy: p.y, r: 5, class: 'node' }));
+    });
+    for (const [i, numbers] of order) {
+      const p = this.toScreen(chain.nodes[i]);
+      const label = svg('text', { x: p.x, y: p.y, class: 'node-label' });
+      label.textContent = numbers.join('·');
+      const w = Math.max(18, 8 + 7 * label.textContent.length);
+      const last = chain.steps.at(-1)!.node === i;
+      this.overlay.append(
+        svg('rect', { x: p.x - w / 2, y: p.y - 9, width: w, height: 18, rx: 9, class: last ? 'node picked last' : 'node picked' }),
+        label,
+      );
+    }
+  }
+
   private renderBackgroundHandles(): void {
     const bg = this.store.doc.background;
     if (!bg?.visible || bg.locked || !imageUrl(bg.image)) return;
@@ -369,8 +431,10 @@ export class Canvas {
 
   private renderStatus(): void {
     const p = this.mousePoint;
-    const { placing, folder, splitting } = this.store;
-    const hint = splitting !== null
+    const { placing, folder, splitting, chain } = this.store;
+    const hint = chain
+      ? 'Klik de punten op volgorde aan · laatste punt nogmaals = andere verbinding · Enter = overnemen · Esc = annuleren'
+      : splitting !== null
       ? `Schuif langs het segment en klik om te splitsen (${Math.round(splitting * 100)}%) · Esc = annuleren`
       : placing
       ? 'Klik om het eindpunt te plaatsen · Esc = annuleren'

@@ -54,6 +54,7 @@ nav { padding: 6px; display: grid; gap: 5px; }
 header { display: flex; align-items: center; gap: 4px; background: var(--bar); padding: 4px 6px; min-height: 28px; }
 header h2 { flex: 1; margin: 0; font-size: 12px; font-weight: 500; text-transform: uppercase; }
 header button { padding: 2px 6px; }
+header button[aria-pressed="true"] { background: var(--accent); }
 #style-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-transform: none; }
 section { min-width: 0; }
 section .bar { padding: 6px; }
@@ -104,6 +105,12 @@ main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .segment { fill: none; stroke: var(--select); stroke-width: 2px; vector-effect: non-scaling-stroke; pointer-events: none; }
 .first-part { stroke: #ff8c1a; }
 .split { fill: #ff8c1a; stroke: #fff; stroke-width: 2; }
+.chain { stroke: #ff8c1a; stroke-width: 4px; }
+.node { fill: #fff; stroke: var(--select); stroke-width: 2; cursor: pointer; }
+.node:hover { fill: var(--select); }
+.node.picked { fill: #ff8c1a; stroke: #fff; }
+.node.picked.last { fill: #c2410c; }
+.node-label { fill: #fff; font: 600 11px system-ui, sans-serif; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
 .arm { stroke: #888; stroke-dasharray: 3 2; pointer-events: none; }
 .ghost { fill: none; stroke: #888; pointer-events: none; }
 .point { fill: #fff; stroke: var(--select); cursor: move; }
@@ -117,7 +124,16 @@ main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .bg-corner.nw, .bg-corner.se { cursor: nwse-resize; }
 .bg-corner.ne, .bg-corner.sw { cursor: nesw-resize; }
 
-/* --- plakvenster --- */
+#pick-bar {
+  position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: max-content; max-width: 95%;
+  background: var(--bg); border: 1px solid #555; padding: 5px 6px 5px 10px;
+}
+#pick-info { margin-right: 6px; }
+
+/* --- vensters --- */
+dialog.narrow { width: min(340px, 90vw); }
+dialog label { display: grid; grid-template-columns: 50px 1fr; align-items: center; margin-bottom: 6px; }
+dialog select, dialog input { min-width: 0; font: inherit; background: var(--field); color: inherit; border: 0; padding: 4px; }
 dialog { width: min(560px, 90vw); background: var(--bg); color: var(--text); border: 1px solid #555; padding: 14px; }
 dialog::backdrop { background: #0008; }
 dialog h2 { margin: 0 0 8px; font-size: 14px; font-weight: 500; }

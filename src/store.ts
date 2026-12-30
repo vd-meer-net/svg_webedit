@@ -1,3 +1,4 @@
+import { Chain } from './chain.js';
 import { defaultFrame, locate, newDoc, newFolder, PARAMS, type Cmd, type CmdType, type Doc, type Folder } from './model.js';
 import { createCmd, parsePasted, resolve, round, type Origin, type Pt } from './path.js';
 import { canSplit, splitCmd } from './split.js';
@@ -20,6 +21,8 @@ export class Store {
   placing = false;
   /** Plek (0-1) van de schuif op het geselecteerde segment tijdens het splitsen, anders null. */
   splitting: number | null = null;
+  /** Aangeklikte punten waaruit een nieuw pad wordt gevormd, of null. */
+  chain: Chain | null = null;
 
   private listeners: ((c: Change) => void)[] = [];
   private history: string[];
@@ -72,6 +75,10 @@ export class Store {
   }
 
   step(delta: -1 | 1): void {
+    if (this.chain) {
+      if (delta < 0) this.unpick();
+      return;
+    }
     if (this.cancelPlacing()) return;
     const json = this.history[this.pos + delta];
     if (json === undefined) return;
@@ -86,7 +93,7 @@ export class Store {
   // --- commando's ---------------------------------------------------------
 
   select(index: number): void {
-    if (this.splitting !== null) this.cancelPlacing();
+    if (this.splitting !== null || this.chain) this.cancelPlacing();
     if (this.placing) {
       if (index === this.sel) return this.finishPlacing();
       if (index > this.sel) index--;
@@ -129,8 +136,13 @@ export class Store {
     this.commit();
   }
 
-  /** Breekt een lopende muisactie (plaatsen of splitsen) af. */
+  /** Breekt een lopende muisactie (plaatsen, splitsen of punten kiezen) af. */
   cancelPlacing(): boolean {
+    if (this.chain) {
+      this.chain = null;
+      this.emit('sel');
+      return true;
+    }
     if (this.splitting !== null) {
       this.splitting = null;
       this.emit('sel');
@@ -158,6 +170,39 @@ export class Store {
       if (cmds[0] && cmds[0].type !== 'M') cmds[0] = { type: 'M', v: [ends[1].x, ends[1].y] };
     }
     this.sel = Math.min(Math.max(this.sel - 1, 0), cmds.length - 1);
+    this.commit();
+  }
+
+  startPicking(): void {
+    this.cancelPlacing();
+    this.chain = new Chain(this.doc, this.folderId);
+    this.emit('sel');
+  }
+
+  pick(node: number): void {
+    this.chain?.pick(node);
+    this.emit('sel');
+  }
+
+  unpick(): void {
+    this.chain?.undo();
+    this.emit('sel');
+  }
+
+  /** Zet het nieuwe pad achteraan in een bestaande map, of in een nieuwe als targetId leeg is. */
+  finishPicking(targetId: string, name: string): void {
+    if (!this.chain || this.chain.steps.length < 2) return;
+    const cmds = this.chain.toCmds();
+    this.chain = null;
+    let target = locate(this.doc.folders, targetId)?.folder;
+    if (!target) {
+      const here = locate(this.doc.folders, this.folderId)!;
+      target = this.newFolderLike(here.folder, name.trim());
+      here.siblings.splice(here.index + 1, 0, target);
+    }
+    target.cmds.push(...cmds);
+    this.folderId = target.id;
+    this.sel = target.cmds.length - 1;
     this.commit();
   }
 
@@ -231,21 +276,27 @@ export class Store {
     this.emit('all');
   }
 
-  addFolder(inside: boolean): void {
-    this.cancelPlacing();
-    const here = locate(this.doc.folders, this.folderId)!;
-    const source = here.folder;
+  /** Eerste vrije naam: Map 1, Map 2, ... */
+  freeName(): string {
     let n = 1;
     const names = new Set<string>();
     const collect = (list: Folder[]): void => list.forEach((f) => (names.add(f.name), collect(f.children)));
     collect(this.doc.folders);
     while (names.has(`Map ${n}`)) n++;
-    const f = newFolder(`Map ${n}`);
-    f.fill = source.fill;
-    f.fillOn = source.fillOn;
-    f.stroke = source.stroke;
-    f.strokeOn = source.strokeOn;
-    f.strokeWidth = source.strokeWidth;
+    return `Map ${n}`;
+  }
+
+  /** Lege map met dezelfde stijl als source. */
+  private newFolderLike(source: Folder, name = ''): Folder {
+    const { fill, fillOn, stroke, strokeOn, strokeWidth } = source;
+    return { ...newFolder(name || this.freeName()), fill, fillOn, stroke, strokeOn, strokeWidth };
+  }
+
+  addFolder(inside: boolean): void {
+    this.cancelPlacing();
+    const here = locate(this.doc.folders, this.folderId)!;
+    const source = here.folder;
+    const f = this.newFolderLike(source);
     if (inside) {
       source.children.push(f);
       source.open = true;

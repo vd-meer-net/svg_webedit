@@ -33,7 +33,7 @@ new TreePanel(store);
 new CommandPanel(store, openMenu);
 byId<SVGSVGElement>('stage').addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  openMenu(e.clientX, e.clientY);
+  if (!store.chain) openMenu(e.clientX, e.clientY);
 });
 
 // --- menu bovenaan ----------------------------------------------------------
@@ -83,6 +83,7 @@ const actions: Record<string, () => void> = {
     store.commit('geom');
   },
   paste: () => openPaste(),
+  pick: () => (store.chain ? store.cancelPlacing() : store.startPicking()),
   addFolder: () => store.addFolder(false),
   addSubfolder: () => store.addFolder(true),
   removeFolder: () => store.removeFolder(),
@@ -280,13 +281,70 @@ pasteInsert.onclick = () => finishPaste(false);
 pasteReplace.onclick = () => finishPaste(true);
 byId<HTMLButtonElement>('paste-cancel').onclick = () => pasteDialog.close();
 
+// --- nieuw pad uit gekozen punten --------------------------------------------
+
+const pickBar = byId<HTMLElement>('pick-bar');
+const pickInfo = byId<HTMLElement>('pick-info');
+const pickUndo = byId<HTMLButtonElement>('pick-undo');
+const pickDone = byId<HTMLButtonElement>('pick-done');
+const targetDialog = byId<HTMLDialogElement>('target-dialog');
+const targetSelect = byId<HTMLSelectElement>('target');
+const targetName = byId<HTMLInputElement>('target-name');
+const targetNameRow = byId<HTMLElement>('target-name-row');
+
+const count = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+function showChain(): void {
+  const { chain } = store;
+  pickBar.hidden = !chain;
+  button('pick').setAttribute('aria-pressed', String(!!chain));
+  if (!chain) return;
+  const n = chain.steps.length;
+  pickInfo.textContent = n
+    ? `${count(n, 'punt', 'punten')}: ${count(chain.segmentCount, 'segment', 'segmenten')}, ${count(chain.lineCount, 'ingevoegde lijn', 'ingevoegde lijnen')}`
+    : 'Klik het startpunt aan';
+  pickUndo.disabled = n === 0;
+  pickDone.disabled = n < 2;
+}
+store.on(showChain);
+showChain();
+
+function openTarget(): void {
+  if (!store.chain || store.chain.steps.length < 2) return;
+  const options = [new Option('Nieuwe map', '')];
+  const add = (list: Folder[], depth: number): void => {
+    for (const f of list) {
+      options.push(new Option('\u00a0'.repeat(depth * 3) + f.name, f.id));
+      add(f.children, depth + 1);
+    }
+  };
+  add(store.doc.folders, 0);
+  targetSelect.replaceChildren(...options);
+  targetName.value = store.freeName();
+  targetNameRow.hidden = false;
+  targetDialog.showModal();
+  targetName.focus();
+  targetName.select();
+}
+
+pickUndo.onclick = () => store.unpick();
+pickDone.onclick = openTarget;
+byId<HTMLButtonElement>('pick-cancel').onclick = () => store.cancelPlacing();
+pickBar.addEventListener('click', (e) => {
+  // Na een muisklik hoort Enter weer 'overnemen' te betekenen, niet dezelfde knop nog eens.
+  if (e.detail) (document.activeElement as HTMLElement | null)?.blur?.();
+});
+targetSelect.onchange = () => (targetNameRow.hidden = targetSelect.value !== '');
+byId<HTMLButtonElement>('target-cancel').onclick = () => targetDialog.close();
+byId<HTMLFormElement>('target-form').onsubmit = () => store.finishPicking(targetSelect.value, targetName.value);
+
 /** Vinkjes, schuifjes en kleurkiezers nemen geen tekst aan en mogen sneltoetsen dus niet blokkeren. */
 const TEXT_FIELD = 'textarea, input:not([type="checkbox"], [type="color"], [type="range"])';
 
 addEventListener('paste', (e) => {
   const target = e.target as Element;
   const text = e.clipboardData?.getData('text/plain').trim() ?? '';
-  if (pasteDialog.open || !text) return;
+  if (pasteDialog.open || targetDialog.open || store.chain || !text) return;
   if (target.matches?.(TEXT_FIELD)) {
     // In een waardeveld blijft het plakken van een los getal gewoon werken.
     if (!target.matches('.val') || !/[mlvhcsqtaz]/i.test(text)) return;
@@ -299,10 +357,11 @@ addEventListener('paste', (e) => {
 // --- toetsenbord ------------------------------------------------------------
 
 addEventListener('keydown', (e) => {
-  if (pasteDialog.open) return;
+  if (pasteDialog.open || targetDialog.open) return;
   const target = e.target as HTMLElement;
   const inValue = target.matches('input.val');
-  const inOtherField = target.matches(TEXT_FIELD) && !inValue;
+  // Een veld in een net gesloten venster houdt nog heel even de focus; dat telt niet mee.
+  const inOtherField = target.matches(TEXT_FIELD) && !inValue && !target.closest('dialog:not([open])');
   const key = e.key.toUpperCase();
 
   if (e.ctrlKey || e.metaKey) {
@@ -316,6 +375,17 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (inOtherField || e.altKey) return;
+
+  if (store.chain) {
+    // Tijdens het kiezen werken alleen deze toetsen, zodat een letter de keuze niet wist.
+    if (pickBar.contains(target) && e.key === 'Enter') return;
+    const run = { Enter: openTarget, Escape: () => store.cancelPlacing(), Backspace: () => store.unpick() }[e.key];
+    if (run) {
+      e.preventDefault();
+      run();
+    }
+    return;
+  }
 
   if (store.splitting !== null && ['Enter', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
     e.preventDefault();
