@@ -1,7 +1,8 @@
 import { Canvas } from './canvas.js';
 import { byId } from './dom.js';
+import { addImage, restoreImage } from './images.js';
 import { closeMenu, showMenu } from './menu.js';
-import { COMMANDS, newDoc, type CmdType, type Folder } from './model.js';
+import { COMMANDS, newDoc, type Background, type CmdType, type Folder } from './model.js';
 import { CommandPanel, TreePanel } from './panels.js';
 import { Store } from './store.js';
 import { exportSvg, importSvg } from './svgio.js';
@@ -48,6 +49,14 @@ function download(): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+/** Past de achtergrond aan en legt dat vast; het zwevende commando hoort daar niet bij. */
+function changeBackground(change: (bg: Background) => void): void {
+  store.cancelPlacing();
+  if (!store.doc.background) return;
+  change(store.doc.background);
+  store.commit('geom');
+}
+
 const actions: Record<string, () => void> = {
   new: () => {
     store.replaceDoc(newDoc());
@@ -64,9 +73,48 @@ const actions: Record<string, () => void> = {
     canvas.snap = !canvas.snap;
     button('snap').setAttribute('aria-pressed', String(canvas.snap));
   },
+  background: () => backgroundInput.click(),
+  lockBackground: () => changeBackground((bg) => (bg.locked = !bg.locked)),
+  showBackground: () => changeBackground((bg) => (bg.visible = !bg.visible)),
+  removeBackground: () => {
+    store.cancelPlacing();
+    store.doc.background = null;
+    store.commit('geom');
+  },
+  paste: () => openPaste(),
   addFolder: () => store.addFolder(false),
   addSubfolder: () => store.addFolder(true),
   removeFolder: () => store.removeFolder(),
+};
+
+const backgroundInput = byId<HTMLInputElement>('background-file');
+backgroundInput.onchange = async () => {
+  const file = backgroundInput.files?.[0];
+  backgroundInput.value = '';
+  if (!file) return;
+  try {
+    const image = await addImage(file);
+    store.cancelPlacing();
+    const { doc } = store;
+    // Passend en gecentreerd op het vel; daarna met de muis te verplaatsen.
+    const scale = Math.min(doc.width / image.width, doc.height / image.height);
+    const width = image.width * scale;
+    const height = image.height * scale;
+    doc.background = {
+      image: image.id,
+      x: doc.x + (doc.width - width) / 2,
+      y: doc.y + (doc.height - height) / 2,
+      width,
+      height,
+      opacity: doc.background?.opacity ?? 0.5,
+      visible: true,
+      locked: false,
+    };
+    store.commit('geom');
+    if (!image.saved) alert('De browser kon de achtergrond niet bewaren. Na het herladen van de pagina is hij weg.');
+  } catch (err) {
+    alert(err instanceof Error ? err.message : 'De afbeelding kon niet worden geopend.');
+  }
 };
 
 const button = (action: string): HTMLButtonElement =>
@@ -79,6 +127,9 @@ fileInput.onchange = async () => {
   if (!file) return;
   try {
     const { doc, warnings } = importSvg(await file.text());
+    // De hulpmiddelen staan niet in het bestand; laat ze staan zodat je ermee verder kunt werken.
+    if (store.doc.frame.on) doc.frame = store.doc.frame;
+    doc.background = store.doc.background;
     store.replaceDoc(doc);
     canvas.fit();
     if (warnings.length) {
@@ -100,6 +151,11 @@ const strokeWidth = byId<HTMLInputElement>('stroke-width');
 const docWidth = byId<HTMLInputElement>('doc-width');
 const docHeight = byId<HTMLInputElement>('doc-height');
 
+const frameOn = byId<HTMLInputElement>('frame-on');
+const frameInputs = (['x', 'y', 'width', 'height'] as const).map((key) => ({ key, el: byId<HTMLInputElement>(`frame-${key}`) }));
+const opacity = byId<HTMLInputElement>('background-opacity');
+const backgroundControls = byId<HTMLElement>('background-controls');
+
 /** Zet een CSS-kleur om naar #rrggbb, het enige dat een kleurkiezer accepteert. */
 const probe = document.createElement('canvas').getContext('2d')!;
 function toHex(color: string): string {
@@ -118,8 +174,17 @@ function showProperties(): void {
   fill.value = toHex(f.fill);
   strokeOn.checked = f.strokeOn;
   stroke.value = toHex(f.stroke);
-  for (const [el, n] of [[strokeWidth, f.strokeWidth], [docWidth, store.doc.width], [docHeight, store.doc.height]] as const) {
+  for (const [el, n] of [[strokeWidth, f.strokeWidth], [docWidth, store.doc.width], [docHeight, store.doc.height],
+    ...frameInputs.map(({ key, el }) => [el, store.doc.frame[key]] as const)] as const) {
     if (el !== document.activeElement) el.value = String(n);
+  }
+  frameOn.checked = store.doc.frame.on;
+  const bg = store.doc.background;
+  backgroundControls.hidden = !bg;
+  if (bg) {
+    opacity.value = String(bg.opacity);
+    button('lockBackground').setAttribute('aria-pressed', String(bg.locked));
+    button('showBackground').setAttribute('aria-pressed', String(bg.visible));
   }
   button('undo').disabled = !store.canUndo && !store.placing;
   button('redo').disabled = !store.canRedo;
@@ -145,20 +210,98 @@ docWidth.oninput = docHeight.oninput = () => {
   if (docHeight.valueAsNumber > 0) store.doc.height = docHeight.valueAsNumber;
   store.emit('geom');
 };
-for (const el of [fill, fillOn, stroke, strokeOn, strokeWidth, docWidth, docHeight]) {
+frameOn.oninput = () => {
+  store.doc.frame.on = frameOn.checked;
+  store.emit('geom');
+};
+for (const { key, el } of frameInputs) {
+  el.oninput = () => {
+    const n = el.valueAsNumber;
+    if (!Number.isFinite(n) || (n <= 0 && (key === 'width' || key === 'height'))) return;
+    store.doc.frame[key] = n;
+    store.doc.frame.on = true;
+    store.emit('geom');
+  };
+}
+opacity.oninput = () => {
+  if (store.doc.background) store.doc.background.opacity = opacity.valueAsNumber;
+  store.emit('geom');
+};
+for (const el of [frameOn, opacity, ...frameInputs.map((f) => f.el), fill, fillOn, stroke, strokeOn, strokeWidth, docWidth, docHeight]) {
   // Tijdens het plaatsen hoort het zwevende commando nog niet in de geschiedenis.
   el.addEventListener('focus', () => store.cancelPlacing());
   el.addEventListener('change', () => store.commit('geom'));
   el.addEventListener('blur', showProperties);
 }
 
+// Afbeelding van de vorige sessie; zonder afbeelding heeft de verwijzing geen zin meer.
+const restoring = store.doc.background?.image;
+void restoreImage(restoring).then((found) => {
+  if (found) store.emit('geom');
+  else if (restoring && store.doc.background?.image === restoring) actions.removeBackground();
+});
+
+// --- commando's plakken -----------------------------------------------------
+
+const pasteDialog = byId<HTMLDialogElement>('paste-dialog');
+const pasteText = byId<HTMLTextAreaElement>('paste-text');
+const pasteInfo = byId<HTMLElement>('paste-info');
+const pasteInsert = byId<HTMLButtonElement>('paste-insert');
+const pasteReplace = byId<HTMLButtonElement>('paste-replace');
+
+function openPaste(text = ''): void {
+  store.cancelPlacing();
+  pasteText.value = text;
+  byId<HTMLElement>('paste-title').textContent = `Commando’s plakken in ${store.folder.name}`;
+  checkPaste();
+  pasteDialog.showModal();
+  pasteText.focus();
+}
+
+function checkPaste(): void {
+  const insertion = store.readPasted(pasteText.value, false);
+  const replacement = store.readPasted(pasteText.value, true);
+  pasteInsert.disabled = !insertion.cmds.length;
+  pasteReplace.disabled = !replacement.cmds.length;
+  pasteInfo.classList.toggle('error', !!insertion.error);
+  pasteInfo.textContent = insertion.error ||
+    (insertion.cmds.length ? `${insertion.cmds.length} commando’s herkend` : 'Bijvoorbeeld: M 13.3 34.7 C 16.1 34.6 14.5 36.3 19.9 34.9');
+}
+
+function finishPaste(replace: boolean): void {
+  if (store.paste(pasteText.value, replace)) pasteDialog.close();
+}
+pasteText.oninput = checkPaste;
+pasteText.onkeydown = (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) finishPaste(false);
+};
+pasteInsert.onclick = () => finishPaste(false);
+pasteReplace.onclick = () => finishPaste(true);
+byId<HTMLButtonElement>('paste-cancel').onclick = () => pasteDialog.close();
+
+/** Vinkjes, schuifjes en kleurkiezers nemen geen tekst aan en mogen sneltoetsen dus niet blokkeren. */
+const TEXT_FIELD = 'textarea, input:not([type="checkbox"], [type="color"], [type="range"])';
+
+addEventListener('paste', (e) => {
+  const target = e.target as Element;
+  const text = e.clipboardData?.getData('text/plain').trim() ?? '';
+  if (pasteDialog.open || !text) return;
+  if (target.matches?.(TEXT_FIELD)) {
+    // In een waardeveld blijft het plakken van een los getal gewoon werken.
+    if (!target.matches('.val') || !/[mlvhcsqtaz]/i.test(text)) return;
+  }
+  e.preventDefault();
+  (document.activeElement as HTMLElement | null)?.blur?.();
+  if (!store.paste(text, false)) openPaste(text);
+});
+
 // --- toetsenbord ------------------------------------------------------------
 
 addEventListener('keydown', (e) => {
+  if (pasteDialog.open) return;
   const target = e.target as HTMLElement;
   const inValue = target.matches('input.val');
-  // Vinkjes en kleurkiezers nemen geen tekst aan en mogen sneltoetsen dus niet blokkeren.
-  const inOtherField = target.matches('input:not([type="checkbox"], [type="color"])') && !inValue;
+  const inOtherField = target.matches(TEXT_FIELD) && !inValue;
   const key = e.key.toUpperCase();
 
   if (e.ctrlKey || e.metaKey) {

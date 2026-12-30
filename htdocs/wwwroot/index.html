@@ -28,6 +28,23 @@
         <label>Vel <input id="doc-width" type="number" min="1" step="any" aria-label="Breedte van het vel"></label>
         <label>× <input id="doc-height" type="number" min="1" step="any" aria-label="Hoogte van het vel"></label>
       </div>
+      <div class="bar props small">
+        <label title="Hulpkader, wordt niet geëxporteerd"><input id="frame-on" type="checkbox"> Kader</label>
+        <label>x <input id="frame-x" type="number" step="any" aria-label="Kader x"></label>
+        <label>y <input id="frame-y" type="number" step="any" aria-label="Kader y"></label>
+        <label>b <input id="frame-width" type="number" min="0" step="any" aria-label="Kader breedte"></label>
+        <label>h <input id="frame-height" type="number" min="0" step="any" aria-label="Kader hoogte"></label>
+      </div>
+      <div class="bar">
+        <button type="button" data-action="background" title="Afbeelding om over te trekken, wordt niet geëxporteerd">Achtergrond…</button>
+        <span id="background-controls" class="bar" hidden>
+          <button type="button" data-action="lockBackground" title="Vergrendelen: de achtergrond reageert niet meer op de muis">Vergrendeld</button>
+          <button type="button" data-action="showBackground" title="Achtergrond tonen of verbergen">Zichtbaar</button>
+          <input id="background-opacity" type="range" min="0.05" max="1" step="0.05" title="Dekking" aria-label="Dekking van de achtergrond">
+          <button type="button" data-action="removeBackground" title="Achtergrond verwijderen" aria-label="Achtergrond verwijderen">✕</button>
+        </span>
+      </div>
+      <input id="background-file" type="file" accept="image/*" hidden>
       <input id="file" type="file" accept=".svg,image/svg+xml" hidden>
     </nav>
 
@@ -50,7 +67,10 @@
       </div>
     </section>
 
-    <header><h2>Commando’s</h2></header>
+    <header>
+      <h2>Commando’s</h2>
+      <button type="button" data-action="paste" title="Reeks commando’s plakken (of direct met Ctrl+V)">Plakken…</button>
+    </header>
     <div id="commands"></div>
   </aside>
 
@@ -58,5 +78,16 @@
     <svg id="stage" aria-label="Tekenvel"></svg>
     <div id="status"></div>
   </main>
+
+  <dialog id="paste-dialog" aria-labelledby="paste-title">
+    <h2 id="paste-title">Commando’s plakken</h2>
+    <textarea id="paste-text" rows="10" spellcheck="false" aria-label="Path-commando’s"></textarea>
+    <p id="paste-info" role="status"></p>
+    <div class="bar">
+      <button type="button" id="paste-insert" title="Ctrl+Enter">Invoegen na selectie</button>
+      <button type="button" id="paste-replace">Huidig pad vervangen</button>
+      <button type="button" id="paste-cancel">Annuleren</button>
+    </div>
+  </dialog>
 </body>
 </html>

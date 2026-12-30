@@ -191,8 +191,45 @@ export function createCmd(type: CmdType, start: Pt, end: Pt, decimals: number): 
 }
 
 /** Leest een d-attribuut en maakt alle coördinaten absoluut. Stopt bij de eerste fout, net als een browser. */
-export function parseD(d: string): Cmd[] {
+export const parseD = (d: string): Cmd[] => parsePath(d).cmds;
+
+/** Huidig punt en begin van het subpad waarop een los stuk pad aansluit. */
+export interface Origin {
+  cur: Pt;
+  sub: Pt;
+}
+
+/**
+ * Leest geplakte tekst: kale path-commando's, of SVG-code met een of meer d-attributen.
+ * Geeft een foutmelding in plaats van stilzwijgend een deel over te slaan.
+ */
+export function parsePasted(text: string, origin: Origin | null): { cmds: Cmd[]; error: string } {
+  const attrs = [...text.matchAll(/(?:^|\s)d\s*=\s*(["'])(.*?)\1/gs)].map((m) => m[2]);
+  const cmds: Cmd[] = [];
+  let from = origin;
+  for (const d of attrs.length ? attrs : [text]) {
+    const part = parsePath(d, from);
+    if (part.rest) {
+      const missingM = !from && !part.cmds.length && /^[lvhcsqtaz]/i.test(part.rest);
+      const shown = part.rest.length > 30 ? `${part.rest.slice(0, 30)}…` : part.rest;
+      return { cmds: [], error: missingM ? 'Een leeg pad moet met M beginnen.' : `Niet te lezen vanaf: ${shown}` };
+    }
+    if (!part.cmds.length) continue;
+    cmds.push(...part.cmds);
+    from = part.end;
+  }
+  return { cmds, error: '' };
+}
+
+/** `rest` is de tekst vanaf het eerste onleesbare commando. */
+function parsePath(d: string, origin: Origin | null = null): { cmds: Cmd[]; rest: string; end: Origin } {
   const out: Cmd[] = [];
+  let good = 0;
+  const result = (): { cmds: Cmd[]; rest: string; end: Origin } => ({
+    cmds: out,
+    rest: d.slice(good).replace(/^[\s,]+|[\s,]+$/g, ''),
+    end: { cur, sub },
+  });
   const number = /[\s,]*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)/y;
   const flag = /[\s,]*([01])/y;
   const letter = /[\s,]*([MLVHCSQTAZmlvhcsqtaz])/y;
@@ -205,14 +242,17 @@ export function parseD(d: string): Cmd[] {
     return m[1];
   };
 
-  let cur: Pt = { x: 0, y: 0 };
-  let sub: Pt = cur;
+  let cur: Pt = origin?.cur ?? { x: 0, y: 0 };
+  let sub: Pt = origin?.sub ?? cur;
   for (let l = read(letter); l; l = read(letter)) {
     let type = l.toUpperCase() as CmdType;
+    // Een m aan het begin van een pad is volgens de SVG-standaard absoluut.
+    const relativeM = out.length > 0;
     const relative = l !== type;
-    if (!out.length && type !== 'M') return out;
+    if (!out.length && !origin && type !== 'M') return result();
     if (type === 'Z') {
       out.push({ type, v: [] });
+      good = pos;
       cur = sub;
       continue;
     }
@@ -224,10 +264,10 @@ export function parseD(d: string): Cmd[] {
         v.push(Number(token));
       }
       if (v.length < PARAMS[type].length) {
-        if (first || v.length) return out;
+        if (first || v.length) return result();
         break; // geen verdere herhalingen van dit commando
       }
-      if (relative) {
+      if (relative && (type !== 'M' || relativeM)) {
         PARAMS[type].forEach((param, i) => {
           if (/^x\d?$/.test(param)) v[i] += cur.x;
           else if (/^y\d?$/.test(param)) v[i] += cur.y;
@@ -243,8 +283,9 @@ export function parseD(d: string): Cmd[] {
       else cur = { x: v[n - 2], y: v[n - 1] };
       if (type === 'M') sub = cur;
       out.push({ type, v: v.map((x) => round(x, 4)) });
+      good = pos;
       if (type === 'M') type = 'L'; // extra coördinaten na M zijn lijnen
     }
   }
-  return out;
+  return result();
 }

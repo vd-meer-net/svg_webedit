@@ -1,5 +1,5 @@
-import { locate, newDoc, newFolder, PARAMS, type Cmd, type CmdType, type Doc, type Folder } from './model.js';
-import { createCmd, resolve, type Pt } from './path.js';
+import { defaultFrame, locate, newDoc, newFolder, PARAMS, type Cmd, type CmdType, type Doc, type Folder } from './model.js';
+import { createCmd, parsePasted, resolve, type Origin, type Pt } from './path.js';
 
 /**
  * all  = structuur gewijzigd, alles opnieuw opbouwen
@@ -151,6 +151,33 @@ export class Store {
     this.commit();
   }
 
+  /** Leest geplakte commando's zoals ze na de selectie (of in een leeg pad) terechtkomen. */
+  readPasted(text: string, replace: boolean): { cmds: Cmd[]; error: string } {
+    const cmds = replace ? [] : this.folder.cmds.slice(0, this.sel < 0 ? undefined : this.sel + 1);
+    const segs = resolve(cmds);
+    const origin: Origin | null = segs.length
+      ? { cur: segs.at(-1)!.end, sub: segs[cmds.findLastIndex((c) => c.type === 'M')].end }
+      : null;
+    return parsePasted(text, origin);
+  }
+
+  paste(text: string, replace: boolean): boolean {
+    this.cancelPlacing();
+    const { cmds, error } = this.readPasted(text, replace);
+    if (error || !cmds.length) return false;
+    const { folder } = this;
+    if (replace) {
+      folder.cmds = cmds;
+      this.sel = cmds.length - 1;
+    } else {
+      const at = this.sel < 0 ? folder.cmds.length : this.sel + 1;
+      folder.cmds = [...folder.cmds.slice(0, at), ...cmds, ...folder.cmds.slice(at)];
+      this.sel = at + cmds.length - 1;
+    }
+    this.commit();
+    return true;
+  }
+
   // --- mappen -------------------------------------------------------------
 
   selectFolder(id: string): void {
@@ -250,6 +277,8 @@ function load(): Doc | null {
     const doc = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as Doc | null;
     if (!doc || !(doc.width > 0 && doc.height > 0) || !doc.folders.length || !doc.folders.every(validFolder)) return null;
     doc.folders.forEach(upgrade);
+    doc.frame ??= defaultFrame(doc);
+    doc.background ??= null;
     return doc;
   } catch {
     return null;

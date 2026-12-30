@@ -1,11 +1,13 @@
 import { byId, setAttrs, svg } from './dom.js';
-import type { Folder } from './model.js';
+import { imageUrl } from './images.js';
+import type { Background, Folder } from './model.js';
 import { arcAnchor, handles, moveHandle, resolve, round, segmentD, type HandleName, type Pt } from './path.js';
 import type { Change, Store } from './store.js';
 import { pathAttrs } from './svgio.js';
 
 type Drag =
   | { kind: 'pan'; x: number; y: number }
+  | { kind: 'background'; corner: string; from: Pt; orig: Background; moved: boolean }
   | { kind: 'handle'; name: HandleName; dx: number; dy: number; moved: boolean };
 
 /** Het tekenvel: tekent de paden en verwerkt de muis. */
@@ -22,6 +24,8 @@ export class Canvas {
   private pattern = svg('pattern', { id: 'grid', patternUnits: 'userSpaceOnUse' });
   private gridLine = svg('path', { class: 'grid-line' });
   private grid = svg('rect', { fill: 'url(#grid)', 'pointer-events': 'none' });
+  private background = svg('image', { class: 'background', preserveAspectRatio: 'none' });
+  private frame = svg('rect', { class: 'frame' });
   private art = svg('g');
   private overlay = svg('g');
 
@@ -29,7 +33,7 @@ export class Canvas {
     this.pattern.append(this.gridLine);
     const defs = svg('defs');
     defs.append(this.pattern);
-    this.stage.append(defs, this.page, this.grid, this.art, this.overlay);
+    this.stage.append(defs, this.page, this.background, this.grid, this.art, this.frame, this.overlay);
 
     this.stage.addEventListener('pointerdown', (e) => this.down(e));
     this.stage.addEventListener('pointermove', (e) => this.move(e));
@@ -120,8 +124,11 @@ export class Canvas {
     }
 
     const target = e.target as SVGElement;
-    const { handle, index, folder } = target.dataset;
-    if (e.button === 0 && handle && index) {
+    const { handle, index, folder, corner } = target.dataset;
+    const { background } = store.doc;
+    if (e.button === 0 && background && (corner || target === this.background)) {
+      this.drag = { kind: 'background', corner: corner ?? '', from: this.toWorld(p), orig: { ...background }, moved: false };
+    } else if (e.button === 0 && handle && index) {
       store.select(Number(index));
       const at = this.toScreen(handles(store.cmd!, resolve(store.folder.cmds)[store.sel])[handle as HandleName]!);
       this.drag = { kind: 'handle', name: handle as HandleName, dx: at.x - p.x, dy: at.y - p.y, moved: false };
@@ -144,6 +151,10 @@ export class Canvas {
       drag.x = p.x;
       drag.y = p.y;
       this.render('sel');
+    } else if (drag?.kind === 'background') {
+      drag.moved = true;
+      this.moveBackground(drag.orig, drag.corner, drag.from, this.toWorld(p), e.shiftKey);
+      store.emit('geom');
     } else if (drag?.kind === 'handle' && store.cmd) {
       drag.moved = true;
       const to = this.snapped(this.toWorld({ x: p.x + drag.dx, y: p.y + drag.dy }));
@@ -155,11 +166,42 @@ export class Canvas {
     this.renderStatus();
   }
 
+  /** Verplaatst de achtergrond, of schaalt hem vanaf een hoek ('nw', 'ne', 'sw' of 'se'). */
+  private moveBackground(orig: Background, corner: string, from: Pt, to: Pt, free: boolean): void {
+    const bg = this.store.doc.background;
+    if (!bg) return;
+    if (!corner) {
+      Object.assign(bg, this.snapped({ x: orig.x + to.x - from.x, y: orig.y + to.y - from.y }));
+      return;
+    }
+    const west = corner.endsWith('w');
+    const north = corner.startsWith('n');
+    const right = orig.x + orig.width;
+    const bottom = orig.y + orig.height;
+    // Nieuwe plek van de gesleepte hoek; de hoek ertegenover blijft staan.
+    const p = this.snapped({
+      x: (west ? orig.x : right) + to.x - from.x,
+      y: (north ? orig.y : bottom) + to.y - from.y,
+    });
+    const min = 10 / this.view.scale;
+    let width = Math.max(min, west ? right - p.x : p.x - orig.x);
+    let height = Math.max(min, north ? bottom - p.y : p.y - orig.y);
+    if (!free) {
+      const factor = Math.max(width / orig.width, height / orig.height);
+      width = orig.width * factor;
+      height = orig.height * factor;
+    }
+    bg.width = round(width, 4);
+    bg.height = round(height, 4);
+    bg.x = round(west ? right - width : orig.x, 4);
+    bg.y = round(north ? bottom - height : orig.y, 4);
+  }
+
   private up(): void {
     const { drag } = this;
     this.drag = null;
     this.stage.classList.remove('panning');
-    if (drag?.kind === 'handle' && drag.moved) this.store.commit('geom');
+    if (drag && drag.kind !== 'pan' && drag.moved) this.store.commit('geom');
   }
 
   // --- tekenen ------------------------------------------------------------
@@ -195,6 +237,22 @@ export class Canvas {
     const rect = { x: origin.x, y: origin.y, width: doc.width * scale, height: doc.height * scale };
     setAttrs(this.page, rect);
     setAttrs(this.grid, rect);
+    const { frame, background: bg } = doc;
+    const at = this.toScreen(frame);
+    setAttrs(this.frame, {
+      x: at.x, y: at.y, width: frame.width * scale, height: frame.height * scale,
+      display: frame.on ? 'inline' : 'none',
+    });
+    const url = bg?.visible ? imageUrl(bg.image) : undefined;
+    this.background.setAttribute('display', url ? 'inline' : 'none');
+    if (bg && url) {
+      const pos = this.toScreen(bg);
+      if (this.background.getAttribute('href') !== url) this.background.setAttribute('href', url);
+      setAttrs(this.background, {
+        x: pos.x, y: pos.y, width: bg.width * scale, height: bg.height * scale, opacity: bg.opacity,
+        'pointer-events': bg.locked ? 'none' : 'all',
+      });
+    }
     const step = this.gridStep * scale;
     setAttrs(this.pattern, { x, y, width: step, height: step });
     setAttrs(this.gridLine, { d: `M${step} 0H0V${step}` });
@@ -206,6 +264,7 @@ export class Canvas {
     this.stage.classList.toggle('placing', placing);
     this.overlay.replaceChildren();
     const segs = resolve(folder.cmds);
+    this.renderBackgroundHandles();
 
     const point = (i: number, name: HandleName, at: Pt, cls: string): void => {
       const p = this.toScreen(at);
@@ -252,6 +311,21 @@ export class Canvas {
     for (const name of ['end', 'c1', 'c2', 'rx', 'ry'] as const) {
       const at = own[name];
       if (at) point(sel, name, at, name === 'end' ? 'point selected' : 'control');
+    }
+  }
+
+  private renderBackgroundHandles(): void {
+    const bg = this.store.doc.background;
+    if (!bg?.visible || bg.locked || !imageUrl(bg.image)) return;
+    const a = this.toScreen(bg);
+    const b = this.toScreen({ x: bg.x + bg.width, y: bg.y + bg.height });
+    this.overlay.append(svg('rect', { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y, class: 'bg-outline' }));
+    for (const corner of ['nw', 'ne', 'sw', 'se']) {
+      const x = corner.endsWith('w') ? a.x : b.x;
+      const y = corner.startsWith('n') ? a.y : b.y;
+      const el = svg('rect', { x: x - 6, y: y - 6, width: 12, height: 12, class: `bg-corner ${corner}` });
+      el.dataset.corner = corner;
+      this.overlay.append(el);
     }
   }
 

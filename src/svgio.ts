@@ -1,4 +1,4 @@
-import { newFolder, type Doc, type Folder } from './model.js';
+import { newDoc, newFolder, type Doc, type Folder } from './model.js';
 import { parseD, toD } from './path.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -135,8 +135,7 @@ export function importSvg(text: string): { doc: Doc; warnings: string[] } {
   };
   const [x, y, width, height] = hasBox ? box : [0, 0, size('width'), size('height')];
   const folders = walk(root, null);
-  return {
-    doc: { x, y, width, height, folders: folders.length ? folders : [newFolder('Map 1')] },
-    warnings: [...ignored],
-  };
+  const doc = newDoc({ x, y, width, height });
+  if (folders.length) doc.folders = folders;
+  return { doc, warnings: [...ignored] };
 }

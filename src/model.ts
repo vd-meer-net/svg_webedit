@@ -24,12 +24,35 @@ export interface Folder {
   children: Folder[];
 }
 
+export interface Rect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Hulpkader op het tekenvel; wordt niet geëxporteerd. */
+export interface Frame extends Rect {
+  on: boolean;
+}
+
+/** Achtergrondafbeelding om over te trekken; wordt niet geëxporteerd. */
+export interface Background extends Rect {
+  /** Verwijst naar de afbeelding in images.ts. */
+  image: string;
+  opacity: number;
+  visible: boolean;
+  locked: boolean;
+}
+
 export interface Doc {
   x: number;
   y: number;
   width: number;
   height: number;
   folders: Folder[];
+  frame: Frame;
+  background: Background | null;
 }
 
 export const COMMANDS: { type: CmdType; label: string }[] = [
@@ -76,8 +99,14 @@ export function newFolder(name: string): Folder {
   };
 }
 
-export function newDoc(): Doc {
-  return { x: 0, y: 0, width: 48, height: 48, folders: [newFolder('Map 1')] };
+export function newDoc(size: Rect = { x: 0, y: 0, width: 48, height: 48 }): Doc {
+  return { ...size, folders: [newFolder('Map 1')], frame: defaultFrame(size), background: null };
+}
+
+/** Kader met een marge van 1/12 van het vel (4 bij een vel van 48). */
+export function defaultFrame({ x, y, width, height }: Rect): Frame {
+  const r = (n: number): number => Math.round(n * 100) / 100;
+  return { on: false, x: r(x + width / 12), y: r(y + height / 12), width: r((width * 5) / 6), height: r((height * 5) / 6) };
 }
 
 export interface Located {
