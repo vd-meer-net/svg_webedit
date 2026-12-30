@@ -1,12 +1,14 @@
 import { byId, setAttrs, svg } from './dom.js';
 import { imageUrl } from './images.js';
 import type { Background, Folder } from './model.js';
-import { arcAnchor, handles, moveHandle, resolve, round, segmentD, type HandleName, type Pt } from './path.js';
+import { arcAnchor, handles, moveHandle, resolve, round, segmentD, toD, type HandleName, type Pt } from './path.js';
+import { nearestT, pointAt, splitCmd } from './split.js';
 import type { Change, Store } from './store.js';
 import { pathAttrs } from './svgio.js';
 
 type Drag =
   | { kind: 'pan'; x: number; y: number }
+  | { kind: 'split' }
   | { kind: 'background'; corner: string; from: Pt; orig: Background; moved: boolean }
   | { kind: 'handle'; name: HandleName; dx: number; dy: number; moved: boolean };
 
@@ -37,8 +39,8 @@ export class Canvas {
 
     this.stage.addEventListener('pointerdown', (e) => this.down(e));
     this.stage.addEventListener('pointermove', (e) => this.move(e));
-    this.stage.addEventListener('pointerup', () => this.up());
-    this.stage.addEventListener('pointercancel', () => this.up());
+    this.stage.addEventListener('pointerup', () => this.up(true));
+    this.stage.addEventListener('pointercancel', () => this.up(false));
     this.stage.addEventListener('pointerleave', () => (this.mouse = null));
     this.stage.addEventListener('wheel', (e) => {
       e.preventDefault();
@@ -53,6 +55,11 @@ export class Canvas {
   /** Aantal decimalen dat bij dit zoomniveau zinvol is. */
   get decimals(): number {
     return Math.min(4, Math.max(0, Math.floor(Math.log10(this.view.scale))));
+  }
+
+  /** Extra nauwkeurig, zodat de twee delen de oorspronkelijke lijn blijven volgen. */
+  get splitDecimals(): number {
+    return Math.min(4, this.decimals + 2);
   }
 
   /** Muispositie in tekeningcoördinaten, of null als de muis niet boven het vel is. */
@@ -123,6 +130,14 @@ export class Canvas {
       return;
     }
 
+    if (store.splitting !== null && e.button === 0) {
+      // Pas bij loslaten wordt er geknipt, zodat klikken en slepen allebei werken.
+      this.drag = { kind: 'split' };
+      this.slideSplit(p);
+      this.stage.setPointerCapture(e.pointerId);
+      return;
+    }
+
     const target = e.target as SVGElement;
     const { handle, index, folder, corner } = target.dataset;
     const { background } = store.doc;
@@ -160,6 +175,8 @@ export class Canvas {
       const to = this.snapped(this.toWorld({ x: p.x + drag.dx, y: p.y + drag.dy }));
       moveHandle(store.cmd, resolve(store.folder.cmds)[store.sel], drag.name, to, this.decimals);
       store.emit('geom');
+    } else if (store.splitting !== null) {
+      this.slideSplit(p);
     } else if (store.placing) {
       store.placeAt(this.mousePoint!, this.decimals);
     }
@@ -197,11 +214,19 @@ export class Canvas {
     bg.y = round(north ? bottom - height : orig.y, 4);
   }
 
-  private up(): void {
+  /** Schuift het knippunt naar de plek op het segment die het dichtst bij de muis ligt. */
+  private slideSplit(p: Pt): void {
+    const { store } = this;
+    if (store.cmd) store.slideSplit(nearestT(store.cmd, resolve(store.folder.cmds)[store.sel], this.toWorld(p)));
+  }
+
+  private up(completed: boolean): void {
     const { drag } = this;
     this.drag = null;
     this.stage.classList.remove('panning');
-    if (drag && drag.kind !== 'pan' && drag.moved) this.store.commit('geom');
+    if (drag?.kind === 'split') {
+      if (completed) this.store.finishSplit(this.splitDecimals);
+    } else if (drag && drag.kind !== 'pan' && drag.moved) this.store.commit('geom');
   }
 
   // --- tekenen ------------------------------------------------------------
@@ -260,8 +285,8 @@ export class Canvas {
   }
 
   private renderOverlay(): void {
-    const { folder, sel, placing } = this.store;
-    this.stage.classList.toggle('placing', placing);
+    const { folder, sel, placing, splitting } = this.store;
+    this.stage.classList.toggle('placing', placing || splitting !== null);
     this.overlay.replaceChildren();
     const segs = resolve(folder.cmds);
     this.renderBackgroundHandles();
@@ -297,6 +322,19 @@ export class Canvas {
         transform: this.art.getAttribute('transform')!,
       }),
     );
+    if (splitting !== null) {
+      const p = this.toScreen(pointAt(cmd, seg, splitting));
+      const [first] = splitCmd(cmd, seg, splitting, 4);
+      this.overlay.append(
+        svg('path', {
+          d: `M${seg.start.x} ${seg.start.y} ${toD([first])}`,
+          class: 'segment first-part',
+          transform: this.art.getAttribute('transform')!,
+        }),
+        svg('circle', { cx: p.x, cy: p.y, r: 7, class: 'split' }),
+      );
+      return;
+    }
     const own = handles(cmd, seg);
     if (seg.c1) line(seg.start, seg.c1);
     if (seg.c2) line(seg.end, seg.c2);
@@ -331,8 +369,10 @@ export class Canvas {
 
   private renderStatus(): void {
     const p = this.mousePoint;
-    const { placing, folder } = this.store;
-    const hint = placing
+    const { placing, folder, splitting } = this.store;
+    const hint = splitting !== null
+      ? `Schuif langs het segment en klik om te splitsen (${Math.round(splitting * 100)}%) · Esc = annuleren`
+      : placing
       ? 'Klik om het eindpunt te plaatsen · Esc = annuleren'
       : folder.cmds.length
         ? 'Kies een regel en druk op M L V H C S Q T A Z, of klik rechts'

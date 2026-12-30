@@ -25,6 +25,7 @@ const openMenu = (x: number, y: number): void => {
       action: () => insert(type),
     })),
     { key: 'Del', label: 'Commando verwijderen', separator: true, disabled: !store.cmd, action: () => store.removeCmd() },
+    { key: 'K', label: 'Segment splitsen (knippen)', disabled: !store.canSplit, action: () => store.startSplit() },
   ]);
 };
 
@@ -316,6 +317,13 @@ addEventListener('keydown', (e) => {
   }
   if (inOtherField || e.altKey) return;
 
+  if (store.splitting !== null && ['Enter', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    e.preventDefault();
+    if (e.key === 'Enter') store.finishSplit(canvas.splitDecimals);
+    else store.slideSplit(store.splitting + (e.key === 'ArrowLeft' ? -0.01 : 0.01));
+    return;
+  }
+
   if (e.key === 'Escape') {
     if (!closeMenu() && !store.cancelPlacing()) target.blur();
   } else if (COMMANDS.some((c) => c.type === key)) {
@@ -323,6 +331,11 @@ addEventListener('keydown', (e) => {
     if (e.repeat) return;
     closeMenu();
     insert(key as CmdType);
+  } else if (key === 'K') {
+    e.preventDefault();
+    closeMenu();
+    target.blur();
+    store.startSplit();
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && !inValue) {
     e.preventDefault();
     closeMenu();

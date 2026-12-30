@@ -102,6 +102,8 @@ main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .page { fill: #fff; }
 .grid-line { fill: none; stroke: #00000018; }
 .segment { fill: none; stroke: var(--select); stroke-width: 2px; vector-effect: non-scaling-stroke; pointer-events: none; }
+.first-part { stroke: #ff8c1a; }
+.split { fill: #ff8c1a; stroke: #fff; stroke-width: 2; }
 .arm { stroke: #888; stroke-dasharray: 3 2; pointer-events: none; }
 .ghost { fill: none; stroke: #888; pointer-events: none; }
 .point { fill: #fff; stroke: var(--select); cursor: move; }

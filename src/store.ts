@@ -1,5 +1,6 @@
 import { defaultFrame, locate, newDoc, newFolder, PARAMS, type Cmd, type CmdType, type Doc, type Folder } from './model.js';
-import { createCmd, parsePasted, resolve, type Origin, type Pt } from './path.js';
+import { createCmd, parsePasted, resolve, round, type Origin, type Pt } from './path.js';
+import { canSplit, splitCmd } from './split.js';
 
 /**
  * all  = structuur gewijzigd, alles opnieuw opbouwen
@@ -17,6 +18,8 @@ export class Store {
   sel = -1;
   /** Het geselecteerde commando volgt de muis totdat er geklikt wordt. */
   placing = false;
+  /** Plek (0-1) van de schuif op het geselecteerde segment tijdens het splitsen, anders null. */
+  splitting: number | null = null;
 
   private listeners: ((c: Change) => void)[] = [];
   private history: string[];
@@ -83,6 +86,7 @@ export class Store {
   // --- commando's ---------------------------------------------------------
 
   select(index: number): void {
+    if (this.splitting !== null) this.cancelPlacing();
     if (this.placing) {
       if (index === this.sel) return this.finishPlacing();
       if (index > this.sel) index--;
@@ -125,7 +129,13 @@ export class Store {
     this.commit();
   }
 
+  /** Breekt een lopende muisactie (plaatsen of splitsen) af. */
   cancelPlacing(): boolean {
+    if (this.splitting !== null) {
+      this.splitting = null;
+      this.emit('sel');
+      return true;
+    }
     if (!this.placing) return false;
     this.placing = false;
     this.folder.cmds.splice(this.sel, 1);
@@ -148,6 +158,39 @@ export class Store {
       if (cmds[0] && cmds[0].type !== 'M') cmds[0] = { type: 'M', v: [ends[1].x, ends[1].y] };
     }
     this.sel = Math.min(Math.max(this.sel - 1, 0), cmds.length - 1);
+    this.commit();
+  }
+
+  get canSplit(): boolean {
+    return !this.placing && canSplit(this.cmd, resolve(this.folder.cmds)[this.sel]);
+  }
+
+  /** Zet de schuif op het geselecteerde segment. */
+  slideSplit(t: number): void {
+    this.splitting = Math.min(0.99, Math.max(0.01, t));
+    this.emit('sel');
+  }
+
+  startSplit(): void {
+    this.cancelPlacing();
+    if (this.canSplit) this.slideSplit(0.5);
+  }
+
+  /** Vervangt het segment door twee delen; het eerste deel blijft geselecteerd. */
+  finishSplit(decimals: number): void {
+    const { cmd, splitting: t } = this;
+    if (!cmd || t === null) return;
+    this.splitting = null;
+    const { cmds } = this.folder;
+    const segs = resolve(cmds);
+    // Een volgende S of T spiegelt de handle die nu korter wordt; leg zijn huidige vorm daarom vast.
+    const next = cmds[this.sel + 1];
+    const c1 = segs[this.sel + 1]?.c1;
+    if (c1 && ((next.type === 'S' && 'CS'.includes(cmd.type)) || (next.type === 'T' && 'QT'.includes(cmd.type)))) {
+      const v = [round(c1.x, decimals), round(c1.y, decimals), ...next.v];
+      cmds[this.sel + 1] = { type: next.type === 'S' ? 'C' : 'Q', v };
+    }
+    cmds.splice(this.sel, 1, ...splitCmd(cmd, segs[this.sel], t, decimals));
     this.commit();
   }
 
