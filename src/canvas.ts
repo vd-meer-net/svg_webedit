@@ -1,0 +1,268 @@
+import { byId, setAttrs, svg } from './dom.js';
+import type { Folder } from './model.js';
+import { arcAnchor, handles, moveHandle, resolve, round, segmentD, type HandleName, type Pt } from './path.js';
+import type { Change, Store } from './store.js';
+import { pathAttrs } from './svgio.js';
+
+type Drag =
+  | { kind: 'pan'; x: number; y: number }
+  | { kind: 'handle'; name: HandleName; dx: number; dy: number; moved: boolean };
+
+/** Het tekenvel: tekent de paden en verwerkt de muis. */
+export class Canvas {
+  snap = false;
+  private view = { x: 0, y: 0, scale: 10 };
+  private drag: Drag | null = null;
+  private mouse: Pt | null = null;
+  private paths = new Map<string, SVGPathElement>();
+
+  private stage = byId<SVGSVGElement>('stage');
+  private status = byId<HTMLElement>('status');
+  private page = svg('rect', { class: 'page' });
+  private pattern = svg('pattern', { id: 'grid', patternUnits: 'userSpaceOnUse' });
+  private gridLine = svg('path', { class: 'grid-line' });
+  private grid = svg('rect', { fill: 'url(#grid)', 'pointer-events': 'none' });
+  private art = svg('g');
+  private overlay = svg('g');
+
+  constructor(private store: Store) {
+    this.pattern.append(this.gridLine);
+    const defs = svg('defs');
+    defs.append(this.pattern);
+    this.stage.append(defs, this.page, this.grid, this.art, this.overlay);
+
+    this.stage.addEventListener('pointerdown', (e) => this.down(e));
+    this.stage.addEventListener('pointermove', (e) => this.move(e));
+    this.stage.addEventListener('pointerup', () => this.up());
+    this.stage.addEventListener('pointercancel', () => this.up());
+    this.stage.addEventListener('pointerleave', () => (this.mouse = null));
+    this.stage.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 30 : 1;
+      this.zoom(Math.exp(-e.deltaY * unit * 0.0015), this.local(e));
+    }, { passive: false });
+
+    store.on((c) => this.render(c));
+    this.fit();
+  }
+
+  /** Aantal decimalen dat bij dit zoomniveau zinvol is. */
+  get decimals(): number {
+    return Math.min(4, Math.max(0, Math.floor(Math.log10(this.view.scale))));
+  }
+
+  /** Muispositie in tekeningcoördinaten, of null als de muis niet boven het vel is. */
+  get mousePoint(): Pt | null {
+    return this.mouse && this.snapped(this.toWorld(this.mouse));
+  }
+
+  fit(): void {
+    const { doc } = this.store;
+    const { width, height } = this.stage.getBoundingClientRect();
+    const scale = Math.max(0.01, Math.min((width - 80) / doc.width, (height - 80) / doc.height));
+    this.view = {
+      scale,
+      x: (width - doc.width * scale) / 2 - doc.x * scale,
+      y: (height - doc.height * scale) / 2 - doc.y * scale,
+    };
+    this.render('all');
+  }
+
+  zoom(factor: number, around?: Pt): void {
+    const box = this.stage.getBoundingClientRect();
+    const p = around ?? { x: box.width / 2, y: box.height / 2 };
+    const scale = Math.min(5000, Math.max(0.01, this.view.scale * factor));
+    const w = this.toWorld(p);
+    this.view = { scale, x: p.x - w.x * scale, y: p.y - w.y * scale };
+    this.render('sel');
+  }
+
+  // --- coördinaten --------------------------------------------------------
+
+  private local(e: MouseEvent): Pt {
+    const box = this.stage.getBoundingClientRect();
+    return { x: e.clientX - box.left, y: e.clientY - box.top };
+  }
+
+  private toWorld(p: Pt): Pt {
+    return { x: (p.x - this.view.x) / this.view.scale, y: (p.y - this.view.y) / this.view.scale };
+  }
+
+  private toScreen(p: Pt): Pt {
+    return { x: p.x * this.view.scale + this.view.x, y: p.y * this.view.scale + this.view.y };
+  }
+
+  private get gridStep(): number {
+    return 10 ** Math.max(0, Math.ceil(Math.log10(6 / this.view.scale)));
+  }
+
+  private snapped(p: Pt): Pt {
+    const step = this.gridStep;
+    const f = this.snap
+      ? (n: number): number => Math.round(n / step) * step + 0
+      : (n: number): number => round(n, this.decimals);
+    return { x: f(p.x), y: f(p.y) };
+  }
+
+  // --- muis ---------------------------------------------------------------
+
+  private down(e: PointerEvent): void {
+    if (e.button > 1 || this.drag) return;
+    e.preventDefault();
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const p = (this.mouse = this.local(e));
+    const { store } = this;
+
+    if (store.placing && e.button === 0) {
+      store.placeAt(this.mousePoint!, this.decimals);
+      store.finishPlacing();
+      return;
+    }
+
+    const target = e.target as SVGElement;
+    const { handle, index, folder } = target.dataset;
+    if (e.button === 0 && handle && index) {
+      store.select(Number(index));
+      const at = this.toScreen(handles(store.cmd!, resolve(store.folder.cmds)[store.sel])[handle as HandleName]!);
+      this.drag = { kind: 'handle', name: handle as HandleName, dx: at.x - p.x, dy: at.y - p.y, moved: false };
+    } else if (e.button === 0 && folder && folder !== store.folderId) {
+      store.selectFolder(folder);
+      return;
+    } else {
+      this.drag = { kind: 'pan', x: p.x, y: p.y };
+      this.stage.classList.add('panning');
+    }
+    this.stage.setPointerCapture(e.pointerId);
+  }
+
+  private move(e: PointerEvent): void {
+    const p = (this.mouse = this.local(e));
+    const { store, drag } = this;
+    if (drag?.kind === 'pan') {
+      this.view.x += p.x - drag.x;
+      this.view.y += p.y - drag.y;
+      drag.x = p.x;
+      drag.y = p.y;
+      this.render('sel');
+    } else if (drag?.kind === 'handle' && store.cmd) {
+      drag.moved = true;
+      const to = this.snapped(this.toWorld({ x: p.x + drag.dx, y: p.y + drag.dy }));
+      moveHandle(store.cmd, resolve(store.folder.cmds)[store.sel], drag.name, to, this.decimals);
+      store.emit('geom');
+    } else if (store.placing) {
+      store.placeAt(this.mousePoint!, this.decimals);
+    }
+    this.renderStatus();
+  }
+
+  private up(): void {
+    const { drag } = this;
+    this.drag = null;
+    this.stage.classList.remove('panning');
+    if (drag?.kind === 'handle' && drag.moved) this.store.commit('geom');
+  }
+
+  // --- tekenen ------------------------------------------------------------
+
+  private render(change: Change): void {
+    const { doc, folder } = this.store;
+    if (change === 'all') {
+      this.paths.clear();
+      this.art.replaceChildren(...doc.folders.map((f) => this.build(f)));
+    } else if (change === 'geom') {
+      const path = this.paths.get(folder.id);
+      if (path) setAttrs(path, pathAttrs(folder));
+    }
+    this.renderView();
+    this.renderOverlay();
+    this.renderStatus();
+  }
+
+  private build(f: Folder): SVGGElement {
+    const g = svg('g');
+    if (!f.visible) g.setAttribute('display', 'none');
+    const path = svg('path', pathAttrs(f));
+    path.dataset.folder = f.id;
+    this.paths.set(f.id, path);
+    g.append(path, ...f.children.map((c) => this.build(c)));
+    return g;
+  }
+
+  private renderView(): void {
+    const { doc } = this.store;
+    const { x, y, scale } = this.view;
+    const origin = this.toScreen(doc);
+    const rect = { x: origin.x, y: origin.y, width: doc.width * scale, height: doc.height * scale };
+    setAttrs(this.page, rect);
+    setAttrs(this.grid, rect);
+    const step = this.gridStep * scale;
+    setAttrs(this.pattern, { x, y, width: step, height: step });
+    setAttrs(this.gridLine, { d: `M${step} 0H0V${step}` });
+    this.art.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
+  }
+
+  private renderOverlay(): void {
+    const { folder, sel, placing } = this.store;
+    this.stage.classList.toggle('placing', placing);
+    this.overlay.replaceChildren();
+    const segs = resolve(folder.cmds);
+
+    const point = (i: number, name: HandleName, at: Pt, cls: string): void => {
+      const p = this.toScreen(at);
+      const size = i === sel && name === 'end' ? 11 : 7;
+      const el = name === 'end'
+        ? svg('rect', { x: p.x - size / 2, y: p.y - size / 2, width: size, height: size })
+        : svg('circle', { cx: p.x, cy: p.y, r: 4.5 });
+      el.setAttribute('class', cls);
+      el.dataset.handle = name;
+      el.dataset.index = String(i);
+      this.overlay.append(el);
+    };
+    const line = (a: Pt, b: Pt): void => {
+      const p = this.toScreen(a);
+      const q = this.toScreen(b);
+      this.overlay.append(svg('line', { x1: p.x, y1: p.y, x2: q.x, y2: q.y, class: 'arm' }));
+    };
+
+    folder.cmds.forEach((cmd, i) => {
+      if (i !== sel && cmd.type !== 'Z') point(i, 'end', segs[i].end, 'point');
+    });
+
+    const cmd = folder.cmds[sel];
+    if (!cmd) return;
+    const seg = segs[sel];
+    this.overlay.prepend(
+      svg('path', {
+        d: segmentD(cmd, seg),
+        class: 'segment',
+        transform: this.art.getAttribute('transform')!,
+      }),
+    );
+    const own = handles(cmd, seg);
+    if (seg.c1) line(seg.start, seg.c1);
+    if (seg.c2) line(seg.end, seg.c2);
+    else if (seg.c1) line(seg.end, seg.c1);
+    if (own.rx) line(arcAnchor(seg), own.rx);
+    if (own.ry) line(arcAnchor(seg), own.ry);
+    if (seg.c1 && !own.c1) {
+      // Gespiegeld punt van S/T: wel zichtbaar, niet te verslepen.
+      const p = this.toScreen(seg.c1);
+      this.overlay.append(svg('circle', { cx: p.x, cy: p.y, r: 3.5, class: 'ghost' }));
+    }
+    for (const name of ['end', 'c1', 'c2', 'rx', 'ry'] as const) {
+      const at = own[name];
+      if (at) point(sel, name, at, name === 'end' ? 'point selected' : 'control');
+    }
+  }
+
+  private renderStatus(): void {
+    const p = this.mousePoint;
+    const { placing, folder } = this.store;
+    const hint = placing
+      ? 'Klik om het eindpunt te plaatsen · Esc = annuleren'
+      : folder.cmds.length
+        ? 'Kies een regel en druk op M L V H C S Q T A Z, of klik rechts'
+        : 'Lege map: druk op M om een pad te beginnen';
+    this.status.textContent = `${hint}  |  ${p ? `${p.x}, ${p.y}` : '–'}  |  ${Math.round(this.view.scale * 100)}%`;
+  }
+}

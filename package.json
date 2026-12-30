@@ -1,0 +1,13 @@
+{
+  "name": "svg-webedit",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch",
+    "start": "tsc && php -S localhost:8080 -t htdocs/wwwroot"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3"
+  }
+}

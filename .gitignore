@@ -1,0 +1,3 @@
+node_modules/
+# Gecompileerd uit src/ met: npm run build
+htdocs/wwwroot/js/

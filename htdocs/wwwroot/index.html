@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SVG-editor</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="css/style.css">
+  <script type="module" src="js/main.js"></script>
+</head>
+<body>
+  <aside>
+    <nav aria-label="Acties">
+      <div class="bar">
+        <button type="button" data-action="new">Nieuw</button>
+        <button type="button" data-action="open" title="Ctrl+O">Openen</button>
+        <button type="button" data-action="save" title="Ctrl+S">Opslaan</button>
+        <button type="button" data-action="undo" title="Ongedaan maken (Ctrl+Z)" aria-label="Ongedaan maken">↶</button>
+        <button type="button" data-action="redo" title="Opnieuw (Ctrl+Y)" aria-label="Opnieuw">↷</button>
+      </div>
+      <div class="bar">
+        <button type="button" data-action="zoomOut" title="Uitzoomen" aria-label="Uitzoomen">−</button>
+        <button type="button" data-action="zoomIn" title="Inzoomen" aria-label="Inzoomen">+</button>
+        <button type="button" data-action="fit">Passend</button>
+        <button type="button" data-action="snap" aria-pressed="false" title="Punten op het raster laten vallen">Snap</button>
+      </div>
+      <div class="bar props">
+        <label>Vel <input id="doc-width" type="number" min="1" step="any" aria-label="Breedte van het vel"></label>
+        <label>× <input id="doc-height" type="number" min="1" step="any" aria-label="Hoogte van het vel"></label>
+      </div>
+      <input id="file" type="file" accept=".svg,image/svg+xml" hidden>
+    </nav>
+
+    <header>
+      <h2>Mappen</h2>
+      <button type="button" data-action="addFolder" title="Nieuwe map">+ Map</button>
+      <button type="button" data-action="addSubfolder" title="Nieuwe map in de geselecteerde map">+ Submap</button>
+      <button type="button" data-action="removeFolder" title="Geselecteerde map verwijderen" aria-label="Map verwijderen">✕</button>
+    </header>
+    <div id="tree"></div>
+
+    <section>
+      <header><h2 id="style-title">Stijl</h2></header>
+      <div class="bar props">
+        <label><input id="fill-on" type="checkbox"> Vulling</label>
+        <input id="fill" type="color" value="#e08a2e" aria-label="Vulkleur">
+        <label><input id="stroke-on" type="checkbox"> Lijn</label>
+        <input id="stroke" type="color" value="#000000" aria-label="Lijnkleur">
+        <input id="stroke-width" type="number" min="0" step="0.1" title="Lijndikte" aria-label="Lijndikte">
+      </div>
+    </section>
+
+    <header><h2>Commando’s</h2></header>
+    <div id="commands"></div>
+  </aside>
+
+  <main>
+    <svg id="stage" aria-label="Tekenvel"></svg>
+    <div id="status"></div>
+  </main>
+</body>
+</html>
