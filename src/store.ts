@@ -29,11 +29,27 @@ export class Store {
   private pos = 0;
   private selBeforePlacing = -1;
 
+  /** Er was geen bewaarde tekening bij het openen van de pagina. */
+  readonly firstVisit: boolean;
+
   constructor() {
-    this.doc = load() ?? newDoc();
+    const saved = load();
+    this.firstVisit = !saved;
+    this.doc = saved ?? newDoc();
     this.folderId = this.doc.folders[0].id;
     this.sel = this.folder.cmds.length - 1;
     this.history = [JSON.stringify(this.doc)];
+  }
+
+  /** Toont een voorbeeld als beginpunt, tenzij de gebruiker intussen al begonnen is. */
+  showExample(doc: Doc): boolean {
+    if (this.canUndo || this.placing || this.chain) return false;
+    this.doc = doc;
+    this.folderId = doc.folders[0].id;
+    this.sel = -1;
+    this.history = [JSON.stringify(doc)];
+    this.emit('all');
+    return true;
   }
 
   on(fn: (c: Change) => void): void {

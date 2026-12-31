@@ -144,6 +144,17 @@ fileInput.onchange = async () => {
   }
 };
 
+/** Bij het eerste bezoek staat het logo als voorbeeld op het vel; daarna komt de eigen tekening terug. */
+async function showLogo(): Promise<void> {
+  try {
+    const response = await fetch('logo.svg');
+    if (response.ok && store.showExample(importSvg(await response.text()).doc)) canvas.fit();
+  } catch {
+    // Zonder logo begint de editor gewoon met een leeg vel.
+  }
+}
+if (store.firstVisit) void showLogo();
+
 // --- eigenschappen van de map en het vel ------------------------------------
 
 const styleTitle = byId<HTMLElement>('style-title');

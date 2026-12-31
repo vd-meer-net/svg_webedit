@@ -1,3 +1,5 @@
+<img src="htdocs/wwwroot/logo.svg" width="96" alt="Logo van de SVG-editor">
+
 # SVG-editor
 
 Een eenvoudige editor om SVG-paden te tekenen en te bewerken, commando voor commando. Hij draait volledig in de browser: tekeningen worden lokaal bewaard en er gaat niets naar een server.
