@@ -1,14 +1,30 @@
 import { byId, setAttrs, svg } from './dom.js';
 import type { Chain } from './chain.js';
 import { imageUrl } from './images.js';
-import type { Background, Folder } from './model.js';
+import type { Background, Cmd, Folder, Rect } from './model.js';
 import { arcAnchor, handles, moveHandle, resolve, round, segmentD, toD, type HandleName, type Pt } from './path.js';
-import { nearestT, pointAt, splitCmd } from './split.js';
+import { canSplit, nearestT, pointAt, splitCmd } from './split.js';
 import type { Change, Store } from './store.js';
 import { pathAttrs } from './svgio.js';
+import { apply, IDENTITY, rotation, scaling, translation, type Matrix } from './transform.js';
+
+/** Sleepbeweging aan het kader om de gezamenlijke selectie. */
+interface TransformDrag {
+  kind: 'transform';
+  /** 'move', 'rotate' of een hoek: 'nw', 'ne', 'sw', 'se'. */
+  grip: string;
+  from: Pt;
+  box: Rect;
+  original: Cmd[];
+  matrix: Matrix;
+  angle: number;
+  info: string;
+  moved: boolean;
+}
 
 type Drag =
-  | { kind: 'pan'; x: number; y: number }
+  | TransformDrag
+  | { kind: 'pan'; x: number; y: number; clears: boolean }
   | { kind: 'split' }
   | { kind: 'background'; corner: string; from: Pt; orig: Background; moved: boolean }
   | { kind: 'handle'; name: HandleName; dx: number; dy: number; moved: boolean };
@@ -34,6 +50,8 @@ export class Canvas {
   private overlay = svg('g');
   /** Commando dat in de lijst onder de muis ligt, of -1. */
   private hovered = -1;
+  /** Vorige muisklik, om een dubbelklik te herkennen; null als die klik iets plaatste. */
+  private lastDown: (Pt & { time: number }) | null = null;
 
   constructor(private store: Store) {
     this.pattern.append(this.gridLine);
@@ -127,6 +145,8 @@ export class Canvas {
     (document.activeElement as HTMLElement | null)?.blur?.();
     const p = (this.mouse = this.local(e));
     const { store } = this;
+    const last = this.lastDown;
+    this.lastDown = null;
 
     const near = store.chain && e.button === 0 ? this.nearestNode(p) : -1;
     if (near >= 0) {
@@ -149,13 +169,37 @@ export class Canvas {
     }
 
     const target = e.target as SVGElement;
-    const { handle, index, folder, corner } = target.dataset;
+    const { handle, index, folder, corner, grip } = target.dataset;
     const { background } = store.doc;
     if (store.chain) {
       this.startPan(e, p);
       return;
     }
-    if (e.button === 0 && background && (corner || target === this.background)) {
+    // Zelf herkennen: de browser meldt geen dubbelklik als het aangeklikte element intussen opnieuw getekend is.
+    const double = last && e.timeStamp - last.time < 400 && Math.hypot(p.x - last.x, p.y - last.y) < 5;
+    if (e.button === 0) this.lastDown = { ...p, time: e.timeStamp };
+    if (e.button === 0 && double && (!grip || grip === 'move')) {
+      const hit = this.nearestSegment(p);
+      if (hit >= 0) {
+        this.stage.setPointerCapture(e.pointerId);
+        store.markSubpath(hit, e.ctrlKey || e.metaKey);
+        return;
+      }
+    }
+    if (e.button === 0 && (e.ctrlKey || e.metaKey)) {
+      const hit = handle && index ? Number(index) : this.nearestSegment(p);
+      if (hit >= 0) {
+        this.stage.setPointerCapture(e.pointerId);
+        store.toggleMark(hit);
+        return;
+      }
+    }
+    if (e.button === 0 && grip) {
+      this.drag = {
+        kind: 'transform', grip, from: this.toWorld(p), box: this.markedBox(), original: store.folder.cmds,
+        matrix: IDENTITY, angle: 0, info: '', moved: false,
+      };
+    } else if (e.button === 0 && background && (corner || target === this.background)) {
       this.drag = { kind: 'background', corner: corner ?? '', from: this.toWorld(p), orig: { ...background }, moved: false };
     } else if (e.button === 0 && handle && index) {
       store.select(Number(index));
@@ -172,7 +216,7 @@ export class Canvas {
   }
 
   private startPan(e: PointerEvent, p: Pt): void {
-    this.drag = { kind: 'pan', x: p.x, y: p.y };
+    this.drag = { kind: 'pan', x: p.x, y: p.y, clears: e.button === 0 && !e.ctrlKey && !e.metaKey };
     this.stage.classList.add('panning');
     this.stage.setPointerCapture(e.pointerId);
   }
@@ -192,10 +236,119 @@ export class Canvas {
     return best;
   }
 
+  /** Segment van de huidige map binnen 8 pixels van de muis, of -1. */
+  private nearestSegment(p: Pt): number {
+    const { cmds } = this.store.folder;
+    if (!this.store.folder.visible) return -1;
+    const at = this.toWorld(p);
+    let best = -1;
+    let min = 8 / this.view.scale;
+    resolve(cmds).forEach((seg, i) => {
+      if (cmds[i].type !== 'A') {
+        // Een lijn of curve ligt altijd binnen haar punten; ver weg hoeft dus niet nagerekend te worden.
+        const points = [seg.start, seg.c1, seg.c2, seg.end].filter((q) => q !== undefined);
+        const xs = points.map((q) => q.x);
+        const ys = points.map((q) => q.y);
+        if (at.x < Math.min(...xs) - min || at.x > Math.max(...xs) + min || at.y < Math.min(...ys) - min || at.y > Math.max(...ys) + min) return;
+      }
+      if (!canSplit(cmds[i], seg)) return; // zonder lengte valt er niets aan te klikken
+      const q = pointAt(cmds[i], seg, nearestT(cmds[i], seg, at));
+      const distance = Math.hypot(q.x - at.x, q.y - at.y);
+      if (distance < min) {
+        min = distance;
+        best = i;
+      }
+    });
+    return best;
+  }
+
+  /** Is er een sleepbeweging aan de gezamenlijke selectie bezig? */
+  get transforming(): boolean {
+    return this.drag?.kind === 'transform';
+  }
+
+  /** Zet de selectie terug zoals ze was voor het slepen. */
+  cancelTransform(): void {
+    if (this.drag?.kind !== 'transform') return;
+    const { original } = this.drag;
+    this.drag = null;
+    this.store.folder.cmds = original;
+    this.store.emit('all');
+  }
+
+  /** Omhullende rechthoek van de gezamenlijke selectie, in tekeningcoördinaten. */
+  private markedBox(): Rect {
+    const { folder, marked } = this.store;
+    const segs = resolve(folder.cmds);
+    const points = [...marked].flatMap((i) => (folder.cmds[i].type === 'M' ? [segs[i].end] : [segs[i].start, segs[i].end]));
+    const d = this.markedD();
+    if (d) {
+      // De browser kent de precieze omvang van curves en bogen; het element moet daarvoor in de pagina staan.
+      const probe = svg('path', { d });
+      this.overlay.append(probe);
+      const { x, y, width, height } = probe.getBBox();
+      probe.remove();
+      points.push({ x, y }, { x: x + width, y: y + height });
+    }
+    const xs = points.map((q) => round(q.x, 4));
+    const ys = points.map((q) => round(q.y, 4));
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+  }
+
+  private markedD(): string {
+    const { folder, marked } = this.store;
+    const segs = resolve(folder.cmds);
+    return [...marked].map((i) => segmentD(folder.cmds[i], segs[i])).join(' ');
+  }
+
+  /** Verplaatst, schaalt of draait de gezamenlijke selectie naar de muis. */
+  private dragTransform(drag: TransformDrag, to: Pt, shift: boolean): void {
+    const { box, from, grip } = drag;
+    const delta = { x: to.x - from.x, y: to.y - from.y };
+    if (grip === 'move') {
+      // Met snap valt de linkerbovenhoek van het kader op het raster.
+      const p = this.snapped(this.snap ? { x: box.x + delta.x, y: box.y + delta.y } : delta);
+      const x = round(this.snap ? p.x - box.x : p.x, 4);
+      const y = round(this.snap ? p.y - box.y : p.y, 4);
+      drag.matrix = translation(x, y);
+      drag.info = `Verplaatst: ${x}, ${y}`;
+    } else if (grip === 'rotate') {
+      const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      const angle = (q: Pt): number => (Math.atan2(q.y - center.y, q.x - center.x) * 180) / Math.PI;
+      const turned = angle(to) - angle(from);
+      const degrees = shift ? Math.round(turned / 15) * 15 : round(turned, 1);
+      drag.angle = degrees - 360 * Math.round(degrees / 360);
+      drag.matrix = rotation(drag.angle, center);
+      drag.info = `Gedraaid: ${round(drag.angle, 1)}°`;
+    } else {
+      // De hoek ertegenover blijft staan.
+      const west = grip.endsWith('w');
+      const north = grip.startsWith('n');
+      const anchor = { x: box.x + (west ? box.width : 0), y: box.y + (north ? box.height : 0) };
+      const corner = { x: box.x + (west ? 0 : box.width), y: box.y + (north ? 0 : box.height) };
+      const p = this.snapped({ x: corner.x + delta.x, y: corner.y + delta.y });
+      const w = corner.x - anchor.x;
+      const h = corner.y - anchor.y;
+      const dx = p.x - anchor.x;
+      const dy = p.y - anchor.y;
+      const min = 0.01;
+      let sx = w ? Math.max(min, dx / w) : 1;
+      let sy = h ? Math.max(min, dy / h) : 1;
+      if (!shift && (w || h)) sx = sy = Math.max(min, (dx * w + dy * h) / (w * w + h * h));
+      drag.matrix = scaling(sx, sy, anchor);
+      const percent = (n: number): string => `${round(n * 100, 1)}%`;
+      drag.info = `Grootte: ${sx === sy ? percent(sx) : `${percent(sx)} × ${percent(sy)}`}`;
+    }
+    this.store.transform(drag.original, drag.matrix, this.splitDecimals);
+  }
+
   private move(e: PointerEvent): void {
     const p = (this.mouse = this.local(e));
     const { store, drag } = this;
     if (drag?.kind === 'pan') {
+      drag.clears = false;
       this.view.x += p.x - drag.x;
       this.view.y += p.y - drag.y;
       drag.x = p.x;
@@ -205,6 +358,9 @@ export class Canvas {
       drag.moved = true;
       this.moveBackground(drag.orig, drag.corner, drag.from, this.toWorld(p), e.shiftKey);
       store.emit('geom');
+    } else if (drag?.kind === 'transform') {
+      drag.moved = true;
+      this.dragTransform(drag, this.toWorld(p), e.shiftKey);
     } else if (drag?.kind === 'handle' && store.cmd) {
       drag.moved = true;
       const to = this.snapped(this.toWorld({ x: p.x + drag.dx, y: p.y + drag.dy }));
@@ -261,7 +417,10 @@ export class Canvas {
     this.stage.classList.remove('panning');
     if (drag?.kind === 'split') {
       if (completed) this.store.finishSplit(this.splitDecimals);
-    } else if (drag && drag.kind !== 'pan' && drag.moved) this.store.commit('geom');
+    } else if (drag?.kind === 'pan') {
+      // Een klik naast de selectie, zonder te slepen, heft haar op.
+      if (drag.clears && completed) this.store.clearMarks();
+    } else if (drag?.moved) this.store.commit('geom');
   }
 
   // --- tekenen ------------------------------------------------------------
@@ -355,6 +514,10 @@ export class Canvas {
     }
     const segs = resolve(folder.cmds);
     this.renderBackgroundHandles();
+    if (this.store.marked.size) {
+      this.renderMarked();
+      return;
+    }
 
     const point = (i: number, name: HandleName, at: Pt, cls: string): void => {
       const p = this.toScreen(at);
@@ -417,6 +580,43 @@ export class Canvas {
     }
   }
 
+  /** De gezamenlijke selectie met een kader om haar te verplaatsen, te schalen en te draaien. */
+  private renderMarked(): void {
+    const { folder, marked } = this.store;
+    const drag = this.drag?.kind === 'transform' ? this.drag : null;
+    const segs = resolve(folder.cmds);
+    this.overlay.append(
+      svg('path', { d: this.markedD(), class: 'segment marked', transform: this.art.getAttribute('transform')! }),
+    );
+    for (const i of marked) {
+      const p = this.toScreen(segs[i].end);
+      if (folder.cmds[i].type === 'M') this.overlay.append(svg('circle', { cx: p.x, cy: p.y, r: 4, class: 'marked-start' }));
+    }
+
+    // Tijdens het slepen beweegt het oorspronkelijke kader mee, zodat het bij draaien scheef staat.
+    const box = drag?.box ?? this.markedBox();
+    const matrix = drag?.matrix ?? IDENTITY;
+    const turn = rotation(drag?.angle ?? 0, { x: 0, y: 0 });
+    const place = (fx: number, fy: number, extra = 0): Pt => {
+      const p = this.toScreen(apply(matrix, { x: box.x + box.width * fx, y: box.y + box.height * fy }));
+      const margin = apply(turn, { x: (fx * 2 - 1) * 10, y: (fy * 2 - 1) * 10 - extra });
+      return { x: p.x + margin.x, y: p.y + margin.y };
+    };
+    const corners = { nw: place(0, 0), ne: place(1, 0), se: place(1, 1), sw: place(0, 1) };
+    const outline = svg('polygon', { points: Object.values(corners).map((p) => `${p.x},${p.y}`).join(' '), class: 'box' });
+    outline.dataset.grip = 'move';
+    const top = place(0.5, 0);
+    const knob = place(0.5, 0, 26);
+    const rotate = svg('circle', { cx: knob.x, cy: knob.y, r: 7, class: 'box-rotate' });
+    rotate.dataset.grip = 'rotate';
+    this.overlay.append(outline, svg('line', { x1: top.x, y1: top.y, x2: knob.x, y2: knob.y, class: 'box-arm' }), rotate);
+    for (const [name, p] of Object.entries(corners)) {
+      const el = svg('rect', { x: p.x - 5, y: p.y - 5, width: 10, height: 10, class: `box-corner ${name}` });
+      el.dataset.grip = name;
+      this.overlay.append(el);
+    }
+  }
+
   /** Toont alle kiesbare punten, het pad tot nu toe en de volgorde. */
   private renderChain(chain: Chain): void {
     const { width, height } = this.stage.getBoundingClientRect();
@@ -460,13 +660,17 @@ export class Canvas {
 
   private renderStatus(): void {
     const p = this.mousePoint;
-    const { placing, folder, splitting, chain } = this.store;
+    const { placing, folder, splitting, chain, marked } = this.store;
     const hint = chain
       ? 'Klik de punten op volgorde aan · laatste punt nogmaals = andere verbinding · Enter = overnemen · Esc = annuleren'
       : splitting !== null
       ? `Schuif langs het segment en klik om te splitsen (${Math.round(splitting * 100)}%) · Esc = annuleren`
       : placing
       ? 'Klik om het eindpunt te plaatsen · Esc = annuleren'
+      : this.drag?.kind === 'transform' && this.drag.info
+      ? `${this.drag.info} · Esc = annuleren`
+      : marked.size
+      ? `${marked.size} geselecteerd · Hoek = grootte (Shift: vrij) · Rondje = draaien (Shift: per 15°) · Esc = opheffen`
       : folder.cmds.length
         ? 'Kies een regel en druk op M L V H C S Q T A Z, of klik rechts'
         : 'Lege map: druk op M om een pad te beginnen';

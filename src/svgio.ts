@@ -1,5 +1,6 @@
 import { newDoc, newFolder, type Doc, type Folder } from './model.js';
-import { parseD, toD } from './path.js';
+import { parseD, round, toD } from './path.js';
+import { determinant, IDENTITY, multiply, transformCmds, type Matrix } from './transform.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const INHERITED = [
@@ -57,6 +58,12 @@ function prop(el: Element, name: string): string | null {
   return null;
 }
 
+/** De transform van het element zelf, gecombineerd met die van de groepen eromheen. */
+function matrixOf(el: Element, outer: Matrix): Matrix {
+  const own = (el as SVGGraphicsElement).transform.baseVal.consolidate()?.matrix;
+  return own ? multiply(outer, [own.a, own.b, own.c, own.d, own.e, own.f]) : outer;
+}
+
 export function importSvg(text: string): { doc: Doc; warnings: string[] } {
   const xml = new DOMParser().parseFromString(text, 'image/svg+xml');
   const root = xml.documentElement;
@@ -81,8 +88,12 @@ export function importSvg(text: string): { doc: Doc; warnings: string[] } {
     return value && CSS.supports('color', value) ? value : null;
   };
 
-  const readStyle = (el: Element, f: Folder): void => {
-    f.cmds = parseD(el.getAttribute('d') ?? '');
+  const readPath = (el: Element, f: Folder, m: Matrix): void => {
+    const d = el.getAttribute('d') ?? '';
+    const moved = m.some((n, i) => n !== IDENTITY[i]);
+    // De transform wordt in de coördinaten verwerkt; pas daarna wordt er afgerond.
+    const cmds = parseD(d, moved ? 10 : 4);
+    f.cmds = moved ? transformCmds(cmds, new Set(cmds.keys()), m, 4) : cmds;
     const fill = color(prop(el, 'fill'), '#000000');
     const stroke = color(prop(el, 'stroke'), 'none');
     f.fillOn = fill !== 'none';
@@ -90,17 +101,24 @@ export function importSvg(text: string): { doc: Doc; warnings: string[] } {
     f.fill = f.fillOn ? fill : savedColor(el, 'data-fill') ?? f.fill;
     f.stroke = f.strokeOn ? stroke : savedColor(el, 'data-stroke') ?? f.stroke;
     const width = parseFloat(prop(el, 'stroke-width') ?? '1');
-    f.strokeWidth = Number.isFinite(width) ? width : 1;
+    const scale = Math.sqrt(Math.abs(determinant(m)));
+    f.strokeWidth = round((Number.isFinite(width) ? width : 1) * scale, 4);
+    const [a, b, c, e] = m;
+    const uneven = Math.abs(a * c + b * e) > 1e-6 * scale ** 2 || Math.abs(Math.hypot(a, b) - Math.hypot(c, e)) > 1e-6 * scale;
+    if (f.strokeOn && uneven) ignored.add('ongelijk geschaalde lijndikte');
     for (const name of INHERITED) {
       const value = prop(el, name);
       if (value) f.attrs[name] = value;
+      if (value && moved && name === 'stroke-dasharray') {
+        f.attrs[name] = value.replace(/[\d.]+(?:e[+-]?\d+)?/gi, (n) => String(round(Number(n) * scale, 4)));
+      }
     }
     const opacity = ownProp(el, 'opacity');
     if (opacity) f.attrs.opacity = opacity;
   };
 
   let count = 0;
-  const walk = (parent: Element, owner: Folder | null): Folder[] => {
+  const walk = (parent: Element, owner: Folder | null, outer: Matrix): Folder[] => {
     const list: Folder[] = [];
     for (const el of parent.children) {
       if (el.namespaceURI !== SVG_NS || ['title', 'desc', 'metadata'].includes(el.localName)) continue;
@@ -108,19 +126,20 @@ export function importSvg(text: string): { doc: Doc; warnings: string[] } {
         ignored.add(`<${el.localName}>`);
         continue;
       }
-      if (el.hasAttribute('transform')) ignored.add('transform');
+      if ((el as SVGElement).style?.getPropertyValue('transform')) ignored.add('transform in CSS');
+      const m = matrixOf(el, outer);
       if (owner && el.localName === 'path' && el.hasAttribute('data-own')) {
-        readStyle(el, owner);
+        readPath(el, owner, m);
         continue;
       }
       const f = newFolder('');
       count++;
       f.name = el.getAttribute('data-name') || el.id || `${el.localName === 'g' ? 'Groep' : 'Pad'} ${count}`;
       f.visible = ownProp(el, 'display') !== 'none';
-      if (el.localName === 'path') readStyle(el, f);
+      if (el.localName === 'path') readPath(el, f, m);
       else {
         if (ownProp(el, 'opacity')) ignored.add('opacity op <g>');
-        f.children = walk(el, f);
+        f.children = walk(el, f, m);
       }
       list.push(f);
     }
@@ -134,7 +153,7 @@ export function importSvg(text: string): { doc: Doc; warnings: string[] } {
     return n > 0 ? n : 100;
   };
   const [x, y, width, height] = hasBox ? box : [0, 0, size('width'), size('height')];
-  const folders = walk(root, null);
+  const folders = walk(root, null, IDENTITY);
   const doc = newDoc({ x, y, width, height });
   if (folders.length) doc.folders = folders;
   return { doc, warnings: [...ignored] };

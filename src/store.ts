@@ -1,7 +1,9 @@
 import { Chain } from './chain.js';
+import { extract } from './extract.js';
 import { defaultFrame, locate, newDoc, newFolder, PARAMS, type Cmd, type CmdType, type Doc, type Folder } from './model.js';
 import { createCmd, parsePasted, resolve, round, type Origin, type Pt } from './path.js';
 import { canSplit, splitCmd } from './split.js';
+import { subpath, transformCmds, type Matrix } from './transform.js';
 
 /**
  * all  = structuur gewijzigd, alles opnieuw opbouwen
@@ -17,6 +19,8 @@ export class Store {
   folderId: string;
   /** Index van het geselecteerde commando, of -1. */
   sel = -1;
+  /** Samen geselecteerde commando's, om te schalen, draaien of verwijderen; leeg bij een gewone selectie. */
+  marked = new Set<number>();
   /** Het geselecteerde commando volgt de muis totdat er geklikt wordt. */
   placing = false;
   /** Plek (0-1) van de schuif op het geselecteerde segment tijdens het splitsen, anders null. */
@@ -98,10 +102,13 @@ export class Store {
     if (this.cancelPlacing()) return;
     const json = this.history[this.pos + delta];
     if (json === undefined) return;
+    const { id, cmds } = this.folder;
     this.pos += delta;
     this.doc = JSON.parse(json) as Doc;
     save(json);
     this.folderId = this.folder.id;
+    // De selectie blijft alleen staan als ze nog bij dezelfde regels hoort.
+    if (this.folderId !== id || this.folder.cmds.length !== cmds.length) this.marked.clear();
     this.sel = Math.min(this.sel, this.folder.cmds.length - 1);
     this.emit('all');
   }
@@ -115,9 +122,57 @@ export class Store {
       if (index > this.sel) index--;
       this.cancelPlacing();
     }
-    if (index === this.sel) return;
+    if (index === this.sel && !this.marked.size) return;
+    this.marked.clear();
     this.sel = index;
     this.emit('sel');
+  }
+
+  /** Voegt een commando toe aan de gezamenlijke selectie, of haalt het eruit. */
+  toggleMark(index: number): void {
+    if (this.placing) return this.select(index);
+    this.cancelPlacing();
+    if (!this.marked.size && this.cmd) this.marked.add(this.sel);
+    if (this.marked.has(index) && this.marked.size > 1) this.marked.delete(index);
+    else this.marked.add(index);
+    this.sel = this.marked.has(index) ? index : [...this.marked].at(-1)!;
+    this.emit('sel');
+  }
+
+  /** Selecteert alles van het huidige commando tot en met index. */
+  markRange(index: number): void {
+    if (this.placing || !this.cmd) return this.select(index);
+    this.cancelPlacing();
+    const from = Math.min(index, this.sel);
+    const to = Math.max(index, this.sel);
+    this.marked = new Set(Array.from({ length: to - from + 1 }, (_, k) => from + k));
+    this.emit('sel');
+  }
+
+  /** Selecteert het hele subpad rond index, eventueel naast wat al geselecteerd is. */
+  markSubpath(index: number, add = false): void {
+    if (!this.folder.cmds[index]) return;
+    this.cancelPlacing();
+    if (!add) this.marked.clear();
+    for (const i of subpath(this.folder.cmds, index)) this.marked.add(i);
+    this.sel = index;
+    this.emit('sel');
+  }
+
+  clearMarks(): boolean {
+    if (!this.marked.size) return false;
+    this.marked.clear();
+    this.emit('sel');
+    return true;
+  }
+
+  /** Zet de commando's om vanuit hun toestand aan het begin van de sleepbeweging, zodat afronding niet optelt. */
+  transform(original: Cmd[], m: Matrix, decimals: number): void {
+    const { folder } = this;
+    const before = folder.cmds;
+    folder.cmds = transformCmds(original, this.marked, m, decimals);
+    // Een gedraaide H of V wordt een L; dan moet ook de lijst opnieuw.
+    this.emit(folder.cmds.some((c, i) => c.type !== before[i].type) ? 'all' : 'geom');
   }
 
   /** Een pad moet met M beginnen. */
@@ -130,6 +185,7 @@ export class Store {
   insert(type: CmdType, mouse: Pt | null, decimals: number): void {
     if (!this.canInsert(type)) return;
     this.cancelPlacing();
+    this.marked.clear();
     const { cmds } = this.folder;
     this.selBeforePlacing = this.sel;
     if (this.sel < 0) this.sel = cmds.length - 1;
@@ -176,21 +232,20 @@ export class Store {
     if (this.cancelPlacing() || !this.cmd) return;
     const { cmds } = this.folder;
     const ends = resolve(cmds).map((s) => s.end);
-    cmds.splice(this.sel, 1);
-    if (this.sel === 0) {
-      // Zorg dat het pad geldig blijft: het nieuwe eerste commando wordt een M.
-      while (cmds[0]?.type === 'Z') {
-        cmds.shift();
-        ends.shift();
-      }
-      if (cmds[0] && cmds[0].type !== 'M') cmds[0] = { type: 'M', v: [ends[1].x, ends[1].y] };
-    }
-    this.sel = Math.min(Math.max(this.sel - 1, 0), cmds.length - 1);
+    const gone = this.chosen;
+    const kept = cmds.map((cmd, i) => ({ cmd, end: ends[i] })).filter((_, i) => !gone.has(i));
+    // Zorg dat het pad geldig blijft: het nieuwe eerste commando wordt een M.
+    while (kept[0]?.cmd.type === 'Z') kept.shift();
+    if (kept[0] && kept[0].cmd.type !== 'M') kept[0].cmd = { type: 'M', v: [kept[0].end.x, kept[0].end.y] };
+    this.folder.cmds = kept.map(({ cmd }) => cmd);
+    this.marked.clear();
+    this.sel = Math.min(Math.max(Math.min(...gone) - 1, 0), kept.length - 1);
     this.commit();
   }
 
   startPicking(): void {
     this.cancelPlacing();
+    this.marked.clear();
     this.chain = new Chain(this.doc, this.folderId);
     this.emit('sel');
   }
@@ -210,20 +265,51 @@ export class Store {
     if (!this.chain || this.chain.steps.length < 2) return;
     const cmds = this.chain.toCmds();
     this.chain = null;
-    let target = locate(this.doc.folders, targetId)?.folder;
-    if (!target) {
-      const here = locate(this.doc.folders, this.folderId)!;
-      target = this.newFolderLike(here.folder, name.trim());
-      here.siblings.splice(here.index + 1, 0, target);
-    }
+    const target = this.targetFolder(targetId, name);
     target.cmds.push(...cmds);
     this.folderId = target.id;
     this.sel = target.cmds.length - 1;
     this.commit();
   }
 
+  /** Bestaande map, of een nieuwe direct na de huidige als targetId leeg is. */
+  private targetFolder(targetId: string, name: string): Folder {
+    const found = locate(this.doc.folders, targetId)?.folder;
+    if (found) return found;
+    const here = locate(this.doc.folders, this.folderId)!;
+    const target = this.newFolderLike(here.folder, name.trim());
+    here.siblings.splice(here.index + 1, 0, target);
+    return target;
+  }
+
+  /** De gezamenlijke selectie, of anders het ene geselecteerde commando. */
+  private get chosen(): Set<number> {
+    return new Set(this.marked.size ? this.marked : this.cmd ? [this.sel] : []);
+  }
+
+  /** Een M alleen tekent niets en valt dus niet te verhuizen. */
+  get canMove(): boolean {
+    return !this.placing && [...this.chosen].some((i) => this.folder.cmds[i].type !== 'M');
+  }
+
+  /** Verhuist de geselecteerde segmenten naar een andere map; wat achterblijft houdt zijn plek. */
+  moveCmds(targetId: string, name: string): void {
+    if (!this.canMove || targetId === this.folderId) return;
+    const source = this.folder;
+    const { chosen } = this;
+    const moved = extract(source.cmds, chosen);
+    source.cmds = extract(source.cmds, new Set([...source.cmds.keys()].filter((i) => !chosen.has(i))));
+    const target = this.targetFolder(targetId, name);
+    const from = target.cmds.length;
+    target.cmds.push(...moved);
+    this.folderId = target.id;
+    this.marked = new Set(moved.map((_, i) => from + i));
+    this.sel = from;
+    this.commit();
+  }
+
   get canSplit(): boolean {
-    return !this.placing && canSplit(this.cmd, resolve(this.folder.cmds)[this.sel]);
+    return !this.placing && !this.marked.size && canSplit(this.cmd, resolve(this.folder.cmds)[this.sel]);
   }
 
   /** Zet de schuif op het geselecteerde segment. */
@@ -269,6 +355,7 @@ export class Store {
     this.cancelPlacing();
     const { cmds, error } = this.readPasted(text, replace);
     if (error || !cmds.length) return false;
+    this.marked.clear();
     const { folder } = this;
     if (replace) {
       folder.cmds = cmds;
@@ -287,6 +374,7 @@ export class Store {
   selectFolder(id: string): void {
     this.cancelPlacing();
     if (id === this.folderId) return;
+    this.marked.clear();
     this.folderId = id;
     this.sel = this.folder.cmds.length - 1;
     this.emit('all');
@@ -310,6 +398,7 @@ export class Store {
 
   addFolder(inside: boolean): void {
     this.cancelPlacing();
+    this.marked.clear();
     const here = locate(this.doc.folders, this.folderId)!;
     const source = here.folder;
     const f = this.newFolderLike(source);
@@ -326,6 +415,7 @@ export class Store {
 
   removeFolder(): void {
     this.cancelPlacing();
+    this.marked.clear();
     const { siblings, index, parents } = locate(this.doc.folders, this.folderId)!;
     siblings.splice(index, 1);
     if (!this.doc.folders.length) this.doc.folders.push(newFolder('Map 1'));
@@ -353,6 +443,7 @@ export class Store {
 
   replaceDoc(doc: Doc): void {
     this.cancelPlacing();
+    this.marked.clear();
     this.doc = doc;
     this.folderId = doc.folders[0].id;
     this.sel = this.folder.cmds.length - 1;

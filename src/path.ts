@@ -191,7 +191,7 @@ export function createCmd(type: CmdType, start: Pt, end: Pt, decimals: number): 
 }
 
 /** Leest een d-attribuut en maakt alle coördinaten absoluut. Stopt bij de eerste fout, net als een browser. */
-export const parseD = (d: string): Cmd[] => parsePath(d).cmds;
+export const parseD = (d: string, decimals = 4): Cmd[] => parsePath(d, null, decimals).cmds;
 
 /** Huidig punt en begin van het subpad waarop een los stuk pad aansluit. */
 export interface Origin {
@@ -222,7 +222,7 @@ export function parsePasted(text: string, origin: Origin | null): { cmds: Cmd[];
 }
 
 /** `rest` is de tekst vanaf het eerste onleesbare commando. */
-function parsePath(d: string, origin: Origin | null = null): { cmds: Cmd[]; rest: string; end: Origin } {
+function parsePath(d: string, origin: Origin | null = null, decimals = 4): { cmds: Cmd[]; rest: string; end: Origin } {
   const out: Cmd[] = [];
   let good = 0;
   const result = (): { cmds: Cmd[]; rest: string; end: Origin } => ({
@@ -282,7 +282,7 @@ function parsePath(d: string, origin: Origin | null = null): { cmds: Cmd[]; rest
       else if (type === 'V') cur = { x: cur.x, y: v[0] };
       else cur = { x: v[n - 2], y: v[n - 1] };
       if (type === 'M') sub = cur;
-      out.push({ type, v: v.map((x) => round(x, 4)) });
+      out.push({ type, v: v.map((x) => round(x, decimals)) });
       good = pos;
       if (type === 'M') type = 'L'; // extra coördinaten na M zijn lijnen
     }

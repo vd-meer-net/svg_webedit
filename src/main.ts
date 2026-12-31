@@ -26,8 +26,16 @@ const openMenu = (x: number, y: number): void => {
       disabled: !store.canInsert(type),
       action: () => insert(type),
     })),
-    { key: 'Del', label: 'Commando verwijderen', separator: true, disabled: !store.cmd, action: () => store.removeCmd() },
+    {
+      key: 'Del',
+      label: store.marked.size > 1 ? `${store.marked.size} commando’s verwijderen` : 'Commando verwijderen',
+      separator: true,
+      disabled: !store.cmd,
+      action: () => store.removeCmd(),
+    },
     { key: 'K', label: 'Segment splitsen (knippen)', disabled: !store.canSplit, action: () => store.startSplit() },
+    { label: 'Verplaatsen naar map…', disabled: !store.canMove, action: () => openTarget('move') },
+    { key: '2×', label: 'Aansluitende segmenten selecteren', disabled: !store.cmd, action: () => store.markSubpath(store.sel) },
   ]);
 };
 
@@ -322,12 +330,18 @@ function showChain(): void {
 store.on(showChain);
 showChain();
 
-function openTarget(): void {
-  if (!store.chain || store.chain.steps.length < 2) return;
+/** Kies een map voor het pad uit gekozen punten, of voor de segmenten die verhuizen. */
+let targetFor: 'chain' | 'move' = 'chain';
+function openTarget(purpose: typeof targetFor): void {
+  if (purpose === 'chain' ? !store.chain || store.chain.steps.length < 2 : !store.canMove) return;
+  targetFor = purpose;
+  byId<HTMLElement>('target-title').textContent = purpose === 'chain' ? 'Nieuw pad plaatsen in' : 'Segmenten verplaatsen naar';
   const options = [new Option('Nieuwe map', '')];
   const add = (list: Folder[], depth: number): void => {
     for (const f of list) {
-      options.push(new Option('\u00a0'.repeat(depth * 3) + f.name, f.id));
+      const option = new Option('\u00a0'.repeat(depth * 3) + f.name, f.id);
+      option.disabled = purpose === 'move' && f.id === store.folderId;
+      options.push(option);
       add(f.children, depth + 1);
     }
   };
@@ -341,7 +355,7 @@ function openTarget(): void {
 }
 
 pickUndo.onclick = () => store.unpick();
-pickDone.onclick = openTarget;
+pickDone.onclick = () => openTarget('chain');
 byId<HTMLButtonElement>('pick-cancel').onclick = () => store.cancelPlacing();
 pickBar.addEventListener('click', (e) => {
   // Na een muisklik hoort Enter weer 'overnemen' te betekenen, niet dezelfde knop nog eens.
@@ -349,7 +363,10 @@ pickBar.addEventListener('click', (e) => {
 });
 targetSelect.onchange = () => (targetNameRow.hidden = targetSelect.value !== '');
 byId<HTMLButtonElement>('target-cancel').onclick = () => targetDialog.close();
-byId<HTMLFormElement>('target-form').onsubmit = () => store.finishPicking(targetSelect.value, targetName.value);
+byId<HTMLFormElement>('target-form').onsubmit = () => {
+  if (targetFor === 'chain') store.finishPicking(targetSelect.value, targetName.value);
+  else store.moveCmds(targetSelect.value, targetName.value);
+};
 
 /** Vinkjes, schuifjes en kleurkiezers nemen geen tekst aan en mogen sneltoetsen dus niet blokkeren. */
 const TEXT_FIELD = 'textarea, input:not([type="checkbox"], [type="color"], [type="range"])';
@@ -371,6 +388,12 @@ addEventListener('paste', (e) => {
 
 addEventListener('keydown', (e) => {
   if (pasteDialog.open || targetDialog.open) return;
+  if (canvas.transforming) {
+    // Tijdens het slepen zou een andere bewerking door de volgende muisbeweging verloren gaan.
+    e.preventDefault();
+    if (e.key === 'Escape') canvas.cancelTransform();
+    return;
+  }
   const target = e.target as HTMLElement;
   const inValue = target.matches('input.val');
   // Een veld in een net gesloten venster houdt nog heel even de focus; dat telt niet mee.
@@ -392,7 +415,7 @@ addEventListener('keydown', (e) => {
   if (store.chain) {
     // Tijdens het kiezen werken alleen deze toetsen, zodat een letter de keuze niet wist.
     if (pickBar.contains(target) && e.key === 'Enter') return;
-    const run = { Enter: openTarget, Escape: () => store.cancelPlacing(), Backspace: () => store.unpick() }[e.key];
+    const run = { Enter: () => openTarget('chain'), Escape: () => store.cancelPlacing(), Backspace: () => store.unpick() }[e.key];
     if (run) {
       e.preventDefault();
       run();
@@ -408,7 +431,7 @@ addEventListener('keydown', (e) => {
   }
 
   if (e.key === 'Escape') {
-    if (!closeMenu() && !store.cancelPlacing()) target.blur();
+    if (!closeMenu() && !store.cancelPlacing() && !store.clearMarks()) target.blur();
   } else if (COMMANDS.some((c) => c.type === key)) {
     e.preventDefault();
     if (e.repeat) return;

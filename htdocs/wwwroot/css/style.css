@@ -80,9 +80,11 @@ section .bar { padding: 6px; }
 .folder[data-drop="inside"] { box-shadow: inset 0 0 0 1px var(--select); }
 
 #commands { container-type: inline-size; }
-.cmd { display: flex; gap: 2px; padding: 2px; height: 24px; }
+#commands .list { position: relative; }
+.cmd { position: absolute; left: 0; right: 0; display: flex; gap: 2px; padding: 2px; height: 24px; }
 .cmd:hover { background: #333; }
 .cmd.selected { background: #4b3520; }
+.cmd.marked { background: #1f4468; }
 .cmd .type { flex: none; width: 20px; display: grid; place-items: center; background: var(--accent); color: #f3d9bd; }
 .cmd .val {
   /* Groeit mee met het paneel, zodat lange getallen leesbaar worden. */
@@ -124,6 +126,15 @@ main { position: relative; min-width: 0; min-height: 0; overflow: hidden; }
 .point { fill: #fff; stroke: var(--select); cursor: move; }
 .point.selected { fill: var(--select); stroke: #fff; }
 .control { fill: #ff8c1a; stroke: #fff; cursor: move; }
+
+.segment.marked { stroke-width: 4px; }
+.marked-start { fill: var(--select); stroke: #fff; pointer-events: none; }
+.box { fill: transparent; stroke: var(--select); stroke-dasharray: 5 3; cursor: move; }
+.box-arm { stroke: var(--select); pointer-events: none; }
+.box-corner, .box-rotate { fill: #fff; stroke: var(--select); stroke-width: 2; }
+.box-corner.nw, .box-corner.se { cursor: nwse-resize; }
+.box-corner.ne, .box-corner.sw { cursor: nesw-resize; }
+.box-rotate { cursor: grab; }
 
 .frame { fill: none; stroke: #e0218a; stroke-dasharray: 6 3; pointer-events: none; }
 .background { cursor: move; }

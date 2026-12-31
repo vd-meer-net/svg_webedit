@@ -129,15 +129,32 @@ export class TreePanel {
   }
 }
 
-/** De lijst met path-commando's van de huidige map. */
+/** Hoogte van een regel in pixels; gelijk aan .cmd in style.css. */
+const ROW = 24;
+/** Aantal regels dat boven en onder het zichtbare deel alvast klaarstaat. */
+const SPARE = 40;
+
+/** De lijst met path-commando's van de huidige map. Alleen regels in en rond het zichtbare deel bestaan echt. */
 export class CommandPanel {
   private root = byId<HTMLElement>('commands');
+  private list = h('div', { className: 'list' });
+  private rows = new Map<number, HTMLElement>();
 
   constructor(private store: Store, private openMenu: OpenMenu, onHover: (index: number) => void) {
     this.root.onpointerover = (e) => {
       const row = (e.target as Element).closest('.cmd');
-      onHover(row ? [...this.root.children].indexOf(row) : -1);
+      onHover(row instanceof HTMLElement ? Number(row.dataset.row) : -1);
     };
+    // Met Ctrl of Shift gaat een klik over de selectie, niet over de knop of het veld eronder.
+    for (const type of ['mousedown', 'click'] as const) {
+      this.root.addEventListener(type, (e) => {
+        if (!e.ctrlKey && !e.metaKey && !e.shiftKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+      }, true);
+    }
+    this.root.onscroll = () => this.fill();
+    new ResizeObserver(() => this.fill()).observe(this.root);
     this.root.onpointerleave = () => onHover(-1);
     store.on((c) => {
       if (c === 'all') this.render();
@@ -154,7 +171,10 @@ export class CommandPanel {
   private render(): void {
     const { cmds } = this.store.folder;
     const top = this.root.scrollTop;
-    this.root.replaceChildren(...cmds.map((_, i) => this.row(i)));
+    this.rows.clear();
+    this.list.replaceChildren();
+    this.list.style.height = `${cmds.length * ROW}px`;
+    this.root.replaceChildren(this.list);
     if (!cmds.length) {
       this.root.append(h('p', { className: 'empty' }, 'Nog geen commando’s. Druk op M of klik rechts om te beginnen.'));
     }
@@ -162,10 +182,44 @@ export class CommandPanel {
     this.highlight();
   }
 
+  /** Maakt de regels die in beeld komen en ruimt de rest op. */
+  private fill(): void {
+    const { scrollTop, clientHeight } = this.root;
+    const from = Math.max(0, Math.floor(scrollTop / ROW) - SPARE);
+    const to = Math.min(this.store.folder.cmds.length, Math.ceil((scrollTop + clientHeight) / ROW) + SPARE);
+    for (const [i, row] of this.rows) {
+      // Een regel waarin getypt wordt blijft bestaan, ook als hij uit beeld schuift.
+      if ((i >= from && i < to) || row.contains(document.activeElement)) continue;
+      row.remove();
+      this.rows.delete(i);
+    }
+    let after = [...this.rows].filter(([i]) => i >= to).sort(([a], [b]) => a - b)[0]?.[1] ?? null;
+    for (let i = to - 1; i >= from; i--) {
+      let row = this.rows.get(i);
+      if (!row) {
+        row = this.row(i);
+        row.dataset.row = String(i);
+        row.style.top = `${i * ROW}px`;
+        this.mark(row, i);
+        this.rows.set(i, row);
+        this.list.insertBefore(row, after);
+      }
+      after = row;
+    }
+  }
+
+  private mark(row: HTMLElement, i: number): void {
+    row.classList.toggle('selected', i === this.store.sel);
+    row.classList.toggle('marked', this.store.marked.has(i));
+  }
+
   private row(i: number): HTMLElement {
     const { store } = this;
     const cmd = store.folder.cmds[i];
-    const row = h('div', { className: 'cmd' }, h('span', { className: 'type' }, cmd.type));
+    const row = h('div', { className: 'cmd' }, h('span', {
+      className: 'type',
+      title: 'Dubbelklik: aansluitende segmenten selecteren · Ctrl+klik: erbij of eraf · Shift+klik: reeks',
+    }, cmd.type));
 
     PARAMS[cmd.type].forEach((param, k) => {
       if (param === 'large-arc' || param === 'sweep') {
@@ -216,14 +270,26 @@ export class CommandPanel {
         onclick: (e) => this.openMenu(e.clientX, e.clientY),
       }),
     );
-    row.onpointerdown = () => store.select(i);
+    row.onpointerdown = (e) => {
+      const toggle = e.ctrlKey || e.metaKey;
+      if (e.button === 2 && store.marked.has(i)) return; // het contextmenu geldt voor de hele selectie
+      if (toggle || e.shiftKey) (document.activeElement as HTMLElement | null)?.blur?.();
+      if (toggle) store.toggleMark(i);
+      else if (e.shiftKey) store.markRange(i);
+      else if (!(e.target as Element).closest('.more') || !store.marked.has(i)) store.select(i);
+    };
+    row.ondblclick = (e) => {
+      if (!(e.target as Element).closest('input, button')) store.markSubpath(i, e.ctrlKey || e.metaKey);
+    };
     return row;
   }
 
   /** Werkt de getallen bij zonder de lijst (en dus de focus) te verliezen. */
   private refresh(): void {
-    this.store.folder.cmds.forEach((cmd, i) => {
-      this.root.children[i]?.querySelectorAll<HTMLElement>('.val').forEach((el, k) => {
+    const { cmds } = this.store.folder;
+    this.rows.forEach((row, i) => {
+      const cmd = cmds[i];
+      row.querySelectorAll<HTMLElement>('.val').forEach((el, k) => {
         const text = String(cmd.v[k]);
         if (el instanceof HTMLInputElement) {
           if (el !== document.activeElement && el.value !== text) el.value = text;
@@ -233,8 +299,14 @@ export class CommandPanel {
   }
 
   private highlight(): void {
-    const rows = this.root.querySelectorAll('.cmd');
-    rows.forEach((row, i) => row.classList.toggle('selected', i === this.store.sel));
-    rows[this.store.sel]?.scrollIntoView({ block: 'nearest' });
+    const { root } = this;
+    const { sel } = this.store;
+    if (sel >= 0) {
+      const top = this.list.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop + sel * ROW;
+      if (top < root.scrollTop) root.scrollTop = top;
+      else if (top + ROW > root.scrollTop + root.clientHeight) root.scrollTop = top + ROW - root.clientHeight;
+    }
+    this.fill();
+    this.rows.forEach((row, i) => this.mark(row, i));
   }
 }
