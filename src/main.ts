@@ -4,9 +4,11 @@ import { addImage, restoreImage } from './images.js';
 import { closeMenu, showMenu } from './menu.js';
 import { COMMANDS, newDoc, type Background, type CmdType, type Folder } from './model.js';
 import { CommandPanel, TreePanel } from './panels.js';
+import { initSplitter } from './splitter.js';
 import { Store } from './store.js';
 import { exportSvg, importSvg } from './svgio.js';
 
+initSplitter(); // vóór het tekenvel, zodat dat meteen op de juiste breedte past
 const store = new Store();
 const canvas = new Canvas(store);
 
@@ -30,7 +32,7 @@ const openMenu = (x: number, y: number): void => {
 };
 
 new TreePanel(store);
-new CommandPanel(store, openMenu);
+new CommandPanel(store, openMenu, (index) => canvas.hover(index));
 byId<SVGSVGElement>('stage').addEventListener('contextmenu', (e) => {
   e.preventDefault();
   if (!store.chain) openMenu(e.clientX, e.clientY);

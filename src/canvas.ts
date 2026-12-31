@@ -30,13 +30,16 @@ export class Canvas {
   private background = svg('image', { class: 'background', preserveAspectRatio: 'none' });
   private frame = svg('rect', { class: 'frame' });
   private art = svg('g');
+  private hoverLayer = svg('g', { 'pointer-events': 'none' });
   private overlay = svg('g');
+  /** Commando dat in de lijst onder de muis ligt, of -1. */
+  private hovered = -1;
 
   constructor(private store: Store) {
     this.pattern.append(this.gridLine);
     const defs = svg('defs');
     defs.append(this.pattern);
-    this.stage.append(defs, this.page, this.background, this.grid, this.art, this.frame, this.overlay);
+    this.stage.append(defs, this.page, this.background, this.grid, this.art, this.frame, this.hoverLayer, this.overlay);
 
     this.stage.addEventListener('pointerdown', (e) => this.down(e));
     this.stage.addEventListener('pointermove', (e) => this.move(e));
@@ -316,7 +319,33 @@ export class Canvas {
     this.art.setAttribute('transform', `translate(${x} ${y}) scale(${scale})`);
   }
 
+  /** Laat het segment van dit commando oplichten; -1 zet het uit. */
+  hover(index: number): void {
+    if (index === this.hovered) return;
+    this.hovered = index;
+    this.renderHover();
+  }
+
+  private renderHover(): void {
+    this.hoverLayer.replaceChildren();
+    const { cmds } = this.store.folder;
+    const cmd = cmds[this.hovered];
+    if (!cmd) return;
+    const seg = resolve(cmds)[this.hovered];
+    const { start, end } = seg;
+    const isPoint = cmd.type === 'M' || (cmd.type === 'Z' && start.x === end.x && start.y === end.y);
+    if (isPoint) {
+      // Zonder zichtbare lijn (M, of Z op het startpunt) licht het punt zelf op.
+      const p = this.toScreen(end);
+      this.hoverLayer.append(svg('circle', { cx: p.x, cy: p.y, r: 11, class: 'hover-point' }));
+    } else {
+      const transform = this.art.getAttribute('transform')!;
+      this.hoverLayer.append(svg('path', { d: segmentD(cmd, seg), class: 'hover-segment', transform }));
+    }
+  }
+
   private renderOverlay(): void {
+    this.renderHover();
     const { folder, sel, placing, splitting } = this.store;
     this.stage.classList.toggle('placing', placing || splitting !== null);
     this.overlay.replaceChildren();

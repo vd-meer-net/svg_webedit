@@ -133,7 +133,12 @@ export class TreePanel {
 export class CommandPanel {
   private root = byId<HTMLElement>('commands');
 
-  constructor(private store: Store, private openMenu: OpenMenu) {
+  constructor(private store: Store, private openMenu: OpenMenu, onHover: (index: number) => void) {
+    this.root.onpointerover = (e) => {
+      const row = (e.target as Element).closest('.cmd');
+      onHover(row ? [...this.root.children].indexOf(row) : -1);
+    };
+    this.root.onpointerleave = () => onHover(-1);
     store.on((c) => {
       if (c === 'all') this.render();
       else if (c === 'geom') this.refresh();

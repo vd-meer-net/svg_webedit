@@ -9,7 +9,7 @@
   <script type="module" src="js/main.js"></script>
 </head>
 <body>
-  <aside>
+  <aside id="panel">
     <nav aria-label="Acties">
       <div class="bar">
         <button type="button" data-action="new">Nieuw</button>
@@ -74,6 +74,8 @@
     </header>
     <div id="commands"></div>
   </aside>
+
+  <div id="splitter" role="separator" aria-orientation="vertical" aria-label="Breedte van het linkerpaneel" tabindex="0" title="Sleep om het paneel breder of smaller te maken; dubbelklik voor de standaardbreedte"></div>
 
   <main>
     <svg id="stage" aria-label="Tekenvel"></svg>
