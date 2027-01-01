@@ -17,6 +17,19 @@ const insert = (type: CmdType): void => {
   store.insert(type, canvas.mousePoint, canvas.decimals);
 };
 
+/** Via een tijdelijk tekstveld: navigator.clipboard bestaat alleen op https en localhost. */
+function copyCmds(): void {
+  const field = document.createElement('textarea');
+  field.value = store.copyText();
+  field.style.position = 'fixed';
+  field.style.opacity = '0';
+  document.body.append(field);
+  field.select();
+  const copied = document.execCommand('copy');
+  field.remove();
+  if (!copied) alert('De browser kon niet naar het klembord kopiëren.');
+}
+
 const openMenu = (x: number, y: number): void => {
   store.cancelPlacing();
   showMenu(x, y, [
@@ -34,7 +47,9 @@ const openMenu = (x: number, y: number): void => {
       action: () => store.removeCmd(),
     },
     { key: 'K', label: 'Segment splitsen (knippen)', disabled: !store.canSplit, action: () => store.startSplit() },
-    { label: 'Verplaatsen naar map…', disabled: !store.canMove, action: () => openTarget('move') },
+    { key: 'R', label: 'Richting omkeren', disabled: !store.cmd, action: () => store.reverseCmds() },
+    { label: 'Kopiëren naar klembord', disabled: !store.hasSegments, action: copyCmds },
+    { label: 'Verplaatsen naar map…', disabled: !store.hasSegments, action: () => openTarget('move') },
     { key: '2×', label: 'Aansluitende segmenten selecteren', disabled: !store.cmd, action: () => store.markSubpath(store.sel) },
   ]);
 };
@@ -333,7 +348,7 @@ showChain();
 /** Kies een map voor het pad uit gekozen punten, of voor de segmenten die verhuizen. */
 let targetFor: 'chain' | 'move' = 'chain';
 function openTarget(purpose: typeof targetFor): void {
-  if (purpose === 'chain' ? !store.chain || store.chain.steps.length < 2 : !store.canMove) return;
+  if (purpose === 'chain' ? !store.chain || store.chain.steps.length < 2 : !store.hasSegments) return;
   targetFor = purpose;
   byId<HTMLElement>('target-title').textContent = purpose === 'chain' ? 'Nieuw pad plaatsen in' : 'Segmenten verplaatsen naar';
   const options = [new Option('Nieuwe map', '')];
@@ -370,6 +385,15 @@ byId<HTMLFormElement>('target-form').onsubmit = () => {
 
 /** Vinkjes, schuifjes en kleurkiezers nemen geen tekst aan en mogen sneltoetsen dus niet blokkeren. */
 const TEXT_FIELD = 'textarea, input:not([type="checkbox"], [type="color"], [type="range"])';
+
+addEventListener('copy', (e) => {
+  // Geselecteerde tekst, zoals een getal in een veld, kopieert de browser zelf.
+  if ((e.target as Element).matches?.(TEXT_FIELD) || pasteDialog.open || targetDialog.open || store.chain) return;
+  const text = store.copyText();
+  if (!text || getSelection()?.toString()) return;
+  e.clipboardData?.setData('text/plain', text);
+  e.preventDefault();
+});
 
 addEventListener('paste', (e) => {
   const target = e.target as Element;
@@ -442,6 +466,12 @@ addEventListener('keydown', (e) => {
     closeMenu();
     target.blur();
     store.startSplit();
+  } else if (key === 'R') {
+    e.preventDefault();
+    if (e.repeat) return;
+    closeMenu();
+    target.blur();
+    store.reverseCmds();
   } else if ((e.key === 'Delete' || e.key === 'Backspace') && !inValue) {
     e.preventDefault();
     closeMenu();

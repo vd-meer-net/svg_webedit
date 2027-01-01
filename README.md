@@ -12,6 +12,7 @@ Een eenvoudige editor om SVG-paden te tekenen en te bewerken, commando voor comm
 - Mappen en submappen, elk met een eigen pad, vulling, lijnkleur en lijndikte.
 - Segmenten splitsen, en een nieuw pad samenstellen door punten van bestaande segmenten aan te klikken.
 - Meerdere segmenten selecteren en samen verplaatsen, van grootte veranderen, draaien of naar een andere map verhuizen (contextmenu).
+- De tekenrichting van aansluitende segmenten omkeren, bijvoorbeeld om een gat wel of niet in te kleuren.
 - Een reeks path-commando's of SVG-code in één keer plakken.
 - Een hulpkader en een achtergrondafbeelding om over te trekken. Deze worden niet geëxporteerd.
 - SVG-bestanden openen en opslaan, raster met snap, en ongedaan maken.
@@ -26,12 +27,14 @@ Bij het openen worden alleen paden en groepen gelezen. Een `transform`-attribuut
 | Klik | Eindpunt plaatsen |
 | `Esc` | Lopende actie annuleren |
 | `K` | Geselecteerd segment splitsen |
+| `R` | Richting omkeren van het hele aansluitende stuk (of meerdere stukken) |
 | `Delete` | Geselecteerde commando's verwijderen |
 | `↑` / `↓` | Vorig of volgend commando selecteren |
 | `Ctrl`+klik | Segment aan de selectie toevoegen of eruit halen (tekenvel en lijst) |
 | `Shift`+klik | Reeks regels selecteren (lijst) |
 | Dubbelklik op een segment | Het hele aansluitende stuk selecteren, van `M` tot de volgende `M` of `Z` |
 | `Shift` tijdens slepen | Selectie: vrij schalen, of draaien per 15° |
+| `Ctrl+C` | Geselecteerde segmenten kopiëren als path-commando's, zonder stijl |
 | `Ctrl+V` | Path-commando's plakken |
 | `Ctrl+Z` / `Ctrl+Y` | Ongedaan maken / opnieuw |
 | `Ctrl+O` / `Ctrl+S` | SVG openen / opslaan |

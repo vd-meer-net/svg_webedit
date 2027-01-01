@@ -1,7 +1,8 @@
 import { Chain } from './chain.js';
 import { extract } from './extract.js';
 import { defaultFrame, locate, newDoc, newFolder, PARAMS, type Cmd, type CmdType, type Doc, type Folder } from './model.js';
-import { createCmd, parsePasted, resolve, round, type Origin, type Pt } from './path.js';
+import { createCmd, parsePasted, resolve, round, toD, type Origin, type Pt } from './path.js';
+import { reverse } from './reverse.js';
 import { canSplit, splitCmd } from './split.js';
 import { subpath, transformCmds, type Matrix } from './transform.js';
 
@@ -287,14 +288,19 @@ export class Store {
     return new Set(this.marked.size ? this.marked : this.cmd ? [this.sel] : []);
   }
 
-  /** Een M alleen tekent niets en valt dus niet te verhuizen. */
-  get canMove(): boolean {
+  /** Een M alleen tekent niets en valt dus niet te kopiëren of te verhuizen. */
+  get hasSegments(): boolean {
     return !this.placing && [...this.chosen].some((i) => this.folder.cmds[i].type !== 'M');
+  }
+
+  /** De geselecteerde segmenten als zelfstandig pad: alleen commando's, zonder stijl. */
+  copyText(): string {
+    return this.hasSegments ? toD(extract(this.folder.cmds, this.chosen)) : '';
   }
 
   /** Verhuist de geselecteerde segmenten naar een andere map; wat achterblijft houdt zijn plek. */
   moveCmds(targetId: string, name: string): void {
-    if (!this.canMove || targetId === this.folderId) return;
+    if (!this.hasSegments || targetId === this.folderId) return;
     const source = this.folder;
     const { chosen } = this;
     const moved = extract(source.cmds, chosen);
@@ -305,6 +311,17 @@ export class Store {
     this.folderId = target.id;
     this.marked = new Set(moved.map((_, i) => from + i));
     this.sel = from;
+    this.commit();
+  }
+
+  /** Keert de richting om van de aansluitende stukken waarin de selectie ligt, en selecteert die stukken. */
+  reverseCmds(): void {
+    this.cancelPlacing();
+    const { cmds, reversed } = reverse(this.folder.cmds, this.chosen);
+    if (!reversed.size) return;
+    this.folder.cmds = cmds;
+    this.marked = reversed;
+    this.sel = Math.min(...reversed);
     this.commit();
   }
 
